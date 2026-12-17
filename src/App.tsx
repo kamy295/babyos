@@ -191,8 +191,7 @@ function App() {
   const [editTaskDueDate, setEditTaskDueDate] = useState("");
 
   const [events, setEvents] = useState<FamilyEvent[]>([]);
-  const [isLoadingEvents, setIsLoadingEvents] = useState(true);
-  const [eventsError, setEventsError] = useState("");
+  const [sleepEventsError, setSleepEventsError] = useState("");
   const [timelineEvents, setTimelineEvents] = useState<FamilyEvent[]>([]);
   const [timelinePagination, setTimelinePagination] =
     useState<TimelinePagination>({
@@ -715,14 +714,9 @@ function App() {
   }, [theme]);
 
   const fetchEvents = useCallback(
-    async (options?: { signal?: AbortSignal; showLoading?: boolean }) => {
-      const { signal, showLoading = false } = options ?? {};
-
-      if (showLoading) {
-        setIsLoadingEvents(true);
-      }
-
-      setEventsError("");
+    async (options?: { signal?: AbortSignal }) => {
+      const { signal } = options ?? {};
+      setSleepEventsError("");
 
       try {
         const response = await fetch(
@@ -733,7 +727,7 @@ function App() {
         );
 
         if (!response.ok) {
-          throw new Error("Unable to load timeline events.");
+          throw new Error("Unable to load sleep events.");
         }
 
         const result: EventsApiResponse = await response.json();
@@ -746,16 +740,11 @@ function App() {
         if (error instanceof Error && error.name === "AbortError") {
           return;
         }
-
-        setEventsError(
+        setSleepEventsError(
           error instanceof Error
             ? error.message
-            : "Something went wrong while loading events.",
+            : "Something went wrong while loading sleep events.",
         );
-      } finally {
-        if (!signal?.aborted && showLoading) {
-          setIsLoadingEvents(false);
-        }
       }
     },
     [],
@@ -766,7 +755,6 @@ function App() {
 
     void fetchEvents({
       signal: controller.signal,
-      showLoading: true,
     });
 
     return () => controller.abort();
@@ -927,6 +915,7 @@ function App() {
       </div>
 
       <div id="sleep-tracker" className="nav-section">
+        {sleepEventsError && <p role="alert">{sleepEventsError}</p>}
         <SleepTracker
           sleepSessions={sleepSessions}
           onStartSleep={handleStartSleep}
@@ -970,44 +959,36 @@ function App() {
       </div>
 
       <div id="timeline" className="nav-section">
-        {isLoadingEvents ? (
-          <p>Loading timeline...</p>
-        ) : eventsError ? (
-          <p role="alert">{eventsError}</p>
-        ) : (
-          <>
-            <Timeline
-              events={timelineEvents}
-              activeFilter={activeFilter}
-              onFilterChange={(category) => {
-                if (category !== activeFilter) {
-                  setTimelinePagination((current) => ({ ...current, page: 1 }));
-                }
-                dispatchTimelineView({ type: "category-changed", category });
-              }}
-              pagination={timelinePagination}
-              pageSize={timelinePageSize}
-              isLoading={isLoadingTimeline}
-              error={timelineError}
-              onPageChange={(page) => {
-                dispatchTimelineView({ type: "page-changed", page });
-                setTimelinePagination((current) => ({ ...current, page }));
-              }}
-              onPageSizeChange={(pageSize) => {
-                dispatchTimelineView({ type: "page-size-changed", pageSize });
-                setTimelinePagination((current) => ({
-                  ...current,
-                  page: 1,
-                  pageSize,
-                }));
-              }}
-              onRetry={refreshTimeline}
-              onDeleteEvent={handleDeleteEvent}
-              deletingEventId={deletingEventId}
-              onEditEvent={setEditingEvent}
-            />
-          </>
-        )}
+        <Timeline
+          events={timelineEvents}
+          activeFilter={activeFilter}
+          onFilterChange={(category) => {
+            if (category !== activeFilter) {
+              setTimelinePagination((current) => ({ ...current, page: 1 }));
+            }
+            dispatchTimelineView({ type: "category-changed", category });
+          }}
+          pagination={timelinePagination}
+          pageSize={timelinePageSize}
+          isLoading={isLoadingTimeline}
+          error={timelineError}
+          onPageChange={(page) => {
+            dispatchTimelineView({ type: "page-changed", page });
+            setTimelinePagination((current) => ({ ...current, page }));
+          }}
+          onPageSizeChange={(pageSize) => {
+            dispatchTimelineView({ type: "page-size-changed", pageSize });
+            setTimelinePagination((current) => ({
+              ...current,
+              page: 1,
+              pageSize,
+            }));
+          }}
+          onRetry={refreshTimeline}
+          onDeleteEvent={handleDeleteEvent}
+          deletingEventId={deletingEventId}
+          onEditEvent={setEditingEvent}
+        />
       </div>
 
       <EditEventDrawer
