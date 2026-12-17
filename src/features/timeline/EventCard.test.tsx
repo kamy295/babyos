@@ -27,6 +27,41 @@ const props: Omit<ComponentProps<typeof EventCard>, "event"> = {
   isDeleting: false,
 };
 
+describe("EventCard event date", () => {
+  it("shows the formatted event date instead of the creation date", () => {
+    const markup = renderToStaticMarkup(
+      createElement(EventCard, {
+        ...props,
+        event: {
+          ...event,
+          eventDate: "2026-11-25",
+          createdAt: "2020-01-01T00:00:00.000Z",
+        },
+      }),
+    );
+
+    expect(markup).toContain("25 Nov 2026");
+    expect(markup).not.toContain("01 Jan 2020");
+  });
+
+  it("omits a null event date instead of using createdAt", () => {
+    const markup = renderToStaticMarkup(
+      createElement(EventCard, {
+        ...props,
+        event: {
+          ...event,
+          eventDate: null,
+          createdAt: "2020-01-01T00:00:00.000Z",
+        },
+      }),
+    );
+
+    expect(markup).toContain("Milestone");
+    expect(markup).not.toContain("Invalid Date");
+    expect(markup).not.toContain("01 Jan 2020");
+  });
+});
+
 describe("EventCard media links", () => {
   it("shows a secure external Open memories link when a URL exists", () => {
     const markup = renderToStaticMarkup(

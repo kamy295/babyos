@@ -10,6 +10,7 @@ import {
   buildTimelinePageUrl,
   createTimelinePageLoader,
   DEFAULT_TIMELINE_PAGE_SIZE,
+  getAllEventsCount,
   type TimelinePagination,
 } from "./features/timeline/timelineApi";
 import {
@@ -192,6 +193,7 @@ function App() {
 
   const [events, setEvents] = useState<FamilyEvent[]>([]);
   const [sleepEventsError, setSleepEventsError] = useState("");
+  const [allEventsCount, setAllEventsCount] = useState(0);
   const [timelineEvents, setTimelineEvents] = useState<FamilyEvent[]>([]);
   const [timelinePagination, setTimelinePagination] =
     useState<TimelinePagination>({
@@ -761,6 +763,20 @@ function App() {
   }, [fetchEvents]);
 
   useEffect(() => {
+    if (activeFilter === "All") return;
+
+    const controller = new AbortController();
+    void getAllEventsCount(fetch, controller.signal)
+      .then(setAllEventsCount)
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        console.error("Failed to load total event count:", error);
+      });
+
+    return () => controller.abort();
+  }, [activeFilter, timelineRefreshVersion]);
+
+  useEffect(() => {
     const controller = new AbortController();
     const url = buildTimelinePageUrl(
       timelinePage,
@@ -774,6 +790,9 @@ function App() {
         if (result.status === "stale") return;
 
         const { pagination } = result.data;
+        if (activeFilter === "All") {
+          setAllEventsCount(pagination.totalRecords);
+        }
         const validPage = getTimelineFallbackPage(
           timelinePage,
           pagination.totalPages,
@@ -894,7 +913,7 @@ function App() {
           <article className="overview-card">
             <span className="card-icon">📅</span>
             <p>Timeline</p>
-            <h3>{savedNotes.length} moments</h3>
+            <h3>{allEventsCount} moments</h3>
           </article>
         </div>
       </section>

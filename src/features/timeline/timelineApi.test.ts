@@ -3,6 +3,7 @@ import {
   buildTimelinePageUrl,
   createTimelinePageLoader,
   DEFAULT_TIMELINE_PAGE_SIZE,
+  getAllEventsCount,
   TIMELINE_PAGE_SIZES,
 } from "./timelineApi";
 
@@ -18,6 +19,26 @@ describe("timeline pagination API helpers", () => {
     );
     expect(buildTimelinePageUrl(1, 10, "Sleep")).toBe(
       "/api/events?page=1&pageSize=10&category=Sleep",
+    );
+  });
+
+  it("gets the all-events count from unfiltered pagination metadata", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        events: Array.from({ length: 10 }, (_, index) => ({ id: index })),
+        pagination: {
+          page: 1,
+          pageSize: 10,
+          totalRecords: 47,
+          totalPages: 5,
+        },
+      }),
+    );
+
+    await expect(getAllEventsCount(fetcher)).resolves.toBe(47);
+    expect(fetcher).toHaveBeenCalledWith(
+      "/api/events?page=1&pageSize=10",
+      { signal: undefined },
     );
   });
 

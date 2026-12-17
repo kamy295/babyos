@@ -1,6 +1,5 @@
 import { useState } from "react";
 import type { FamilyEvent } from "../../types/notes";
-import { formatDateTime } from "../../utils/date";
 import { isValidOptionalHttpUrl } from "../../utils/mediaUrl";
 
 type EventCardProps = {
@@ -10,9 +9,32 @@ type EventCardProps = {
   isDeleting: boolean;
 };
 
+function formatEventDate(value: string | null): string | null {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year!, month! - 1, day!));
+
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month! - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: "UTC",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  }).format(date);
+}
+
 function EventCard({ event, onDelete, onEdit, isDeleting }: EventCardProps) {
   const [isConfirmingDelete, setIsConfirmingDelete] = useState(false);
 
+  const eventDate = formatEventDate(event.eventDate);
   const eventTime = event.startTime ? event.startTime.slice(0, 5) : null;
   const endTime = event.endTime ? event.endTime.slice(0, 5) : null;
 
@@ -27,7 +49,8 @@ function EventCard({ event, onDelete, onEdit, isDeleting }: EventCardProps) {
         <p>{event.content}</p>
 
         <span>
-          {event.category} · {formatDateTime(event.createdAt)}
+          {event.category}
+          {eventDate && ` · ${eventDate}`}
         </span>
 
         {eventTime && (
