@@ -36,6 +36,7 @@ import {
 } from "./features/tasks/taskMigration";
 import AskBabyOS from "./features/ask/AskBabyOS";
 import SleepTracker from "./features/sleep/SleepTracker";
+import { createSleepEventsLoader } from "./features/sleep/sleepEventsApi";
 import {
   processQuickCapture,
   saveQuickCapture,
@@ -77,10 +78,6 @@ type ApiEvent = {
   media_url?: string | null;
   recorded_at: string;
   created_at: string;
-};
-
-type EventsApiResponse = {
-  events: ApiEvent[];
 };
 
 function mapApiEvent(event: ApiEvent): FamilyEvent {
@@ -193,6 +190,8 @@ function App() {
 
   const [events, setEvents] = useState<FamilyEvent[]>([]);
   const [sleepEventsError, setSleepEventsError] = useState("");
+  const [isLoadingSleepEvents, setIsLoadingSleepEvents] = useState(true);
+  const sleepEventsLoader = useRef(createSleepEventsLoader<ApiEvent>());
   const [allEventsCount, setAllEventsCount] = useState(0);
   const [timelineEvents, setTimelineEvents] = useState<FamilyEvent[]>([]);
   const [timelinePagination, setTimelinePagination] =
@@ -718,28 +717,22 @@ function App() {
   const fetchEvents = useCallback(
     async (options?: { signal?: AbortSignal }) => {
       const { signal } = options ?? {};
+      let isCurrentRequest = true;
+      setIsLoadingSleepEvents(true);
       setSleepEventsError("");
 
       try {
-        const response = await fetch(
-          "/api/events?category=Sleep",
-          {
-            signal,
-          },
-        );
-
-        if (!response.ok) {
-          throw new Error("Unable to load sleep events.");
+        const result = await sleepEventsLoader.current(signal);
+        if (result.status === "stale") {
+          isCurrentRequest = false;
+          return;
         }
 
-        const result: EventsApiResponse = await response.json();
-
-        const mappedEvents = result.events.map(mapApiEvent);
-
-        setEvents(mappedEvents);
+        setEvents(result.events.map(mapApiEvent));
         setAreEventsLoaded(true);
       } catch (error) {
-        if (error instanceof Error && error.name === "AbortError") {
+        if (signal?.aborted) {
+          isCurrentRequest = false;
           return;
         }
         setSleepEventsError(
@@ -747,6 +740,10 @@ function App() {
             ? error.message
             : "Something went wrong while loading sleep events.",
         );
+      } finally {
+        if (!signal?.aborted && isCurrentRequest) {
+          setIsLoadingSleepEvents(false);
+        }
       }
     },
     [],
@@ -934,13 +931,15 @@ function App() {
       </div>
 
       <div id="sleep-tracker" className="nav-section">
-        {sleepEventsError && <p role="alert">{sleepEventsError}</p>}
         <SleepTracker
           sleepSessions={sleepSessions}
           onStartSleep={handleStartSleep}
           onEndSleep={handleEndSleep}
           onAddSleepSession={handleAddSleepSession}
           areEventsLoaded={areEventsLoaded}
+          isLoadingEvents={isLoadingSleepEvents}
+          eventsError={sleepEventsError}
+          onRetryLoadEvents={() => void fetchEvents()}
           isSleepActionInProgress={isSleepActionInProgress}
         />
       </div>
