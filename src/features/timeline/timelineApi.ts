@@ -26,7 +26,7 @@ export function buildTimelinePageUrl(
     pageSize: String(pageSize),
   });
   if (category !== "All") params.set("category", category);
-  return `http://localhost:3000/api/events?${params.toString()}`;
+  return `/api/events?${params.toString()}`;
 }
 
 export function createTimelinePageLoader(fetcher: typeof fetch = fetch) {

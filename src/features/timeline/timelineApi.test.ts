@@ -14,10 +14,10 @@ describe("timeline pagination API helpers", () => {
 
   it("builds page URLs with an optional category filter", () => {
     expect(buildTimelinePageUrl(2, 15, "All")).toBe(
-      "http://localhost:3000/api/events?page=2&pageSize=15",
+      "/api/events?page=2&pageSize=15",
     );
     expect(buildTimelinePageUrl(1, 10, "Sleep")).toBe(
-      "http://localhost:3000/api/events?page=1&pageSize=10&category=Sleep",
+      "/api/events?page=1&pageSize=10&category=Sleep",
     );
   });
 

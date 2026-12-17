@@ -373,7 +373,7 @@ function App() {
 
     try {
       const response = await fetch(
-        `http://localhost:3000/api/events/${eventId}`,
+        `/api/events/${eventId}`,
         {
           method: "DELETE",
         },
@@ -414,7 +414,7 @@ function App() {
 
     try {
       const response = await fetch(
-        `http://localhost:3000/api/events/${eventId}`,
+        `/api/events/${eventId}`,
         {
           method: "PATCH",
           headers: {
@@ -726,7 +726,7 @@ function App() {
 
       try {
         const response = await fetch(
-          "http://localhost:3000/api/events?category=Sleep",
+          "/api/events?category=Sleep",
           {
             signal,
           },
