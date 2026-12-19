@@ -14,7 +14,7 @@ const quickCaptureResponseSchema = z.object({
   events: z
     .array(
       z.object({
-        content: z.string().min(1),
+        content: z.string().trim().min(1).max(2000),
         category: z.enum([
           "Sleep",
           "Feeding",
@@ -23,15 +23,16 @@ const quickCaptureResponseSchema = z.object({
           "Milestone",
           "General",
         ]),
-        eventDate: z.string().nullable(),
-        startTime: z.string().nullable(),
-        endTime: z.string().nullable(),
-        quantity: z.number().nullable(),
+        eventDate: z.iso.date().nullable(),
+        startTime: z.iso.time({ precision: -1 }).nullable(),
+        endTime: z.iso.time({ precision: -1 }).nullable(),
+        quantity: z.number().nonnegative().nullable(),
         unit: z.string().nullable(),
-        durationMinutes: z.number().nullable(),
+        durationMinutes: z.number().int().nonnegative().nullable(),
       }),
     )
-    .min(1),
+    .min(1)
+    .max(20),
 });
 
 const askBabyOSInputSchema = z.object({
