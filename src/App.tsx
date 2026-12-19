@@ -41,6 +41,8 @@ import {
   processQuickCapture,
   saveQuickCapture,
   updateQuickCaptureDraftEvent,
+  type QuickCaptureDraftField,
+  type QuickCaptureDraftFieldValue,
   type QuickCaptureDraftEvent,
 } from "./features/capture/quickCaptureApi";
 import ToastContainer from "./components/notifications/ToastContainer";
@@ -364,8 +366,8 @@ function App() {
 
   const handleUpdateDraftEvent = (
     index: number,
-    field: "content" | "category" | "mediaUrl" | "startTime" | "endTime",
-    value: string,
+    field: QuickCaptureDraftField,
+    value: QuickCaptureDraftFieldValue,
   ) => {
     setDraftEvents((previousEvents) =>
       updateQuickCaptureDraftEvent(previousEvents, index, field, value),

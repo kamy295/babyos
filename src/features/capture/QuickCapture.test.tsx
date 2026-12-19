@@ -129,3 +129,66 @@ describe("Quick Capture media URL fields", () => {
     expect(markup).not.toContain("draft-time-display");
   });
 });
+
+describe("Quick Capture extracted event fields", () => {
+  it("renders extracted date, times, quantity, unit, and duration in editable inputs", () => {
+    const markup = renderToStaticMarkup(
+      createElement(QuickCapture, {
+        ...baseProps,
+        draftEvents: [
+          {
+            content: "Baby had a bottle",
+            category: "Feeding",
+            eventDate: "2026-11-25",
+            startTime: "08:15",
+            endTime: "08:30",
+            quantity: 120,
+            unit: "ml",
+            durationMinutes: 15,
+            mediaUrl: null,
+          },
+        ],
+      }),
+    );
+
+    expect(markup).toContain('type="date"');
+    expect(markup).toContain('value="2026-11-25"');
+    expect(markup).toContain('type="time"');
+    expect(markup).toContain('value="08:15"');
+    expect(markup).toContain('value="08:30"');
+    expect(markup).toContain('aria-label="Quantity for event 1"');
+    expect(markup).toContain('value="120"');
+    expect(markup).toContain('aria-label="Unit for event 1"');
+    expect(markup).toContain('value="ml"');
+    expect(markup).toContain('aria-label="Duration for event 1"');
+    expect(markup).toContain('value="15"');
+    expect(markup).toContain('min="0"');
+  });
+
+  it("keeps unknown optional details blank without inventing values", () => {
+    const markup = renderToStaticMarkup(
+      createElement(QuickCapture, {
+        ...baseProps,
+        draftEvents: [
+          {
+            content: "Baby event",
+            category: "General",
+            eventDate: null,
+            startTime: null,
+            endTime: null,
+            quantity: null,
+            unit: null,
+            durationMinutes: null,
+          },
+        ],
+      }),
+    );
+
+    expect(markup).toContain('aria-label="Event date for event 1"');
+    expect(markup).toContain('aria-label="Start time for event 1"');
+    expect(markup).toContain('aria-label="End time for event 1"');
+    expect(markup).toContain('aria-label="Quantity for event 1"');
+    expect(markup).toContain('aria-label="Duration for event 1"');
+    expect(markup).not.toContain('value="0"');
+  });
+});

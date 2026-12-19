@@ -230,6 +230,47 @@ describe("saveQuickCapture", () => {
     expect(cleared[1]).toMatchObject({ startTime: "09:00", endTime: "10:00" });
   });
 
+  it("updates the newly editable fields and converts numeric values", () => {
+    let drafts = [mockEvent];
+    drafts = updateQuickCaptureDraftEvent(drafts, 0, "eventDate", "2026-12-01");
+    drafts = updateQuickCaptureDraftEvent(drafts, 0, "quantity", "125.5");
+    drafts = updateQuickCaptureDraftEvent(drafts, 0, "unit", "ml");
+    drafts = updateQuickCaptureDraftEvent(drafts, 0, "durationMinutes", "45");
+
+    expect(drafts[0]).toMatchObject({
+      eventDate: "2026-12-01",
+      quantity: 125.5,
+      unit: "ml",
+      durationMinutes: 45,
+    });
+  });
+
+  it("clears nullable edited values to null", () => {
+    let drafts = [mockEvent];
+    drafts = updateQuickCaptureDraftEvent(drafts, 0, "eventDate", "");
+    drafts = updateQuickCaptureDraftEvent(drafts, 0, "quantity", "");
+    drafts = updateQuickCaptureDraftEvent(drafts, 0, "unit", "");
+    drafts = updateQuickCaptureDraftEvent(drafts, 0, "durationMinutes", "");
+    drafts = updateQuickCaptureDraftEvent(drafts, 0, "mediaUrl", "");
+
+    expect(drafts[0]).toMatchObject({
+      eventDate: null,
+      quantity: null,
+      unit: null,
+      durationMinutes: null,
+      mediaUrl: null,
+    });
+  });
+
+  it.each([
+    ["quantity", "-1"],
+    ["durationMinutes", "-1"],
+    ["durationMinutes", "1.5"],
+  ] as const)("does not save invalid %s value %s", (field, value) => {
+    const drafts = updateQuickCaptureDraftEvent([mockEvent], 0, field, value);
+    expect(drafts[0]).toBe(mockEvent);
+  });
+
   it("includes edited times in the existing confirmation request", async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(JSON.stringify({ capture: { id: "capture-3" } }), {
@@ -256,6 +297,34 @@ describe("saveQuickCapture", () => {
     expect(body.events[0]).toMatchObject({
       startTime: "08:30",
       endTime: "09:15",
+    });
+  });
+
+  it("sends corrected extracted fields in the existing confirmation payload", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ capture: { id: "capture-4" } }), {
+        status: 201,
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    let drafts = [mockEvent];
+    drafts = updateQuickCaptureDraftEvent(drafts, 0, "eventDate", "2026-12-01");
+    drafts = updateQuickCaptureDraftEvent(drafts, 0, "startTime", "08:30");
+    drafts = updateQuickCaptureDraftEvent(drafts, 0, "endTime", "09:15");
+    drafts = updateQuickCaptureDraftEvent(drafts, 0, "quantity", "120");
+    drafts = updateQuickCaptureDraftEvent(drafts, 0, "unit", "ml");
+    drafts = updateQuickCaptureDraftEvent(drafts, 0, "durationMinutes", "45");
+
+    await saveQuickCapture("Breakfast", drafts);
+
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(body.events[0]).toMatchObject({
+      eventDate: "2026-12-01",
+      startTime: "08:30",
+      endTime: "09:15",
+      quantity: 120,
+      unit: "ml",
+      durationMinutes: 45,
     });
   });
 

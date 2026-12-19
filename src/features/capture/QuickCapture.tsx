@@ -1,6 +1,10 @@
 import CategoryDropdown from "../../components/ui/CategoryDropdown";
 import { NOTE_CATEGORIES } from "../../types/notes";
-import type { QuickCaptureDraftEvent } from "./quickCaptureApi";
+import type {
+  QuickCaptureDraftEvent,
+  QuickCaptureDraftField,
+  QuickCaptureDraftFieldValue,
+} from "./quickCaptureApi";
 import "./QuickCapture.css";
 
 type QuickCaptureProps = {
@@ -15,8 +19,8 @@ type QuickCaptureProps = {
   onDiscardDraft: () => void;
   onUpdateDraftEvent: (
     index: number,
-    field: "content" | "category" | "mediaUrl" | "startTime" | "endTime",
-    value: string,
+    field: QuickCaptureDraftField,
+    value: QuickCaptureDraftFieldValue,
   ) => void;
 };
 
@@ -94,6 +98,57 @@ function QuickCapture({
                   onUpdateDraftEvent(index, "category", value)
                 }
               />
+
+              <div className="draft-detail-fields">
+                <label>
+                  Event date
+                  <input
+                    type="date"
+                    value={event.eventDate ?? ""}
+                    onChange={(e) =>
+                      onUpdateDraftEvent(index, "eventDate", e.target.value)
+                    }
+                    aria-label={`Event date for event ${index + 1}`}
+                  />
+                </label>
+                <label>
+                  Quantity
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={event.quantity ?? ""}
+                    onChange={(e) =>
+                      onUpdateDraftEvent(index, "quantity", e.target.value)
+                    }
+                    aria-label={`Quantity for event ${index + 1}`}
+                  />
+                </label>
+                <label>
+                  Unit
+                  <input
+                    type="text"
+                    value={event.unit ?? ""}
+                    onChange={(e) =>
+                      onUpdateDraftEvent(index, "unit", e.target.value)
+                    }
+                    aria-label={`Unit for event ${index + 1}`}
+                  />
+                </label>
+                <label>
+                  Duration (minutes)
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={event.durationMinutes ?? ""}
+                    onChange={(e) =>
+                      onUpdateDraftEvent(index, "durationMinutes", e.target.value)
+                    }
+                    aria-label={`Duration for event ${index + 1}`}
+                  />
+                </label>
+              </div>
 
               <div className="draft-time-fields">
                 <label>

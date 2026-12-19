@@ -17,20 +17,45 @@ export type QuickCaptureDraftEvent = AiSuggestedEvent & {
   mediaUrl?: string | null;
 };
 
+export type QuickCaptureDraftField =
+  | "content"
+  | "category"
+  | "eventDate"
+  | "startTime"
+  | "endTime"
+  | "quantity"
+  | "unit"
+  | "durationMinutes"
+  | "mediaUrl";
+
+export type QuickCaptureDraftFieldValue = string;
+
 export function updateQuickCaptureDraftEvent(
   events: QuickCaptureDraftEvent[],
   index: number,
-  field: "content" | "category" | "mediaUrl" | "startTime" | "endTime",
-  value: string,
+  field: QuickCaptureDraftField,
+  value: QuickCaptureDraftFieldValue,
 ): QuickCaptureDraftEvent[] {
   return events.map((event, currentIndex) => {
     if (currentIndex !== index) return event;
     if (field === "content") return { ...event, content: value };
     if (field === "category") return { ...event, category: value as NoteCategory };
-    if (field === "startTime" || field === "endTime") {
+    if (field === "quantity" || field === "durationMinutes") {
+      if (value === "") return { ...event, [field]: null };
+      const parsedValue = Number(value);
+      if (
+        !Number.isFinite(parsedValue) ||
+        parsedValue < 0 ||
+        (field === "durationMinutes" && !Number.isInteger(parsedValue))
+      ) {
+        return event;
+      }
+      return { ...event, [field]: parsedValue };
+    }
+    if (field === "eventDate" || field === "startTime" || field === "endTime" || field === "unit") {
       return { ...event, [field]: value || null };
     }
-    return { ...event, mediaUrl: value };
+    return { ...event, mediaUrl: value || null };
   });
 }
 
