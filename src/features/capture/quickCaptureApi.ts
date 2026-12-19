@@ -37,12 +37,15 @@ export function updateQuickCaptureDraftEvent(
 export async function processQuickCapture(
   text: string,
 ): Promise<AiSuggestedEvent[]> {
+  const currentDateTime = new Date().toISOString();
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
   const response = await fetch("/api/ai/quick-capture", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ text }),
+    body: JSON.stringify({ text, currentDateTime, timeZone }),
   });
 
   const data: unknown = await response.json().catch(() => null);

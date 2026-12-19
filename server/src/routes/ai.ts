@@ -8,6 +8,8 @@ const aiRoutes = new Hono();
 
 const quickCaptureInputSchema = z.object({
   text: z.string().trim().min(1).max(2000),
+  currentDateTime: z.iso.datetime(),
+  timeZone: z.string().trim().min(1).max(100),
 });
 
 const quickCaptureResponseSchema = z.object({
@@ -155,7 +157,8 @@ Extract the user's note into one or more distinct events.
 
 Rules:
 - Preserve the user's original facts.
-- Do not invent dates, times, quantities, durations, or details.
+- Never invent a specific time, quantity, duration, or other detail.
+- Preserve explicitly stated dates and times rather than overriding them with the reference context.
 - Split the note into multiple events when it describes different activities.
 - Keep each event's content concise and easy to understand.
 - Assign exactly one category: Sleep, Feeding, Activity, Health, Milestone, General.
@@ -170,9 +173,15 @@ Structured field rules:
 - quantity: Numeric quantity when explicitly mentioned, otherwise null.
 - unit: Unit associated with the quantity (ml, kg, etc.), otherwise null.
 - durationMinutes: Duration converted into minutes when explicitly mentioned, otherwise null.
-- Do not calculate missing dates or times using the current date.
+- Use the reference timestamp as an absolute instant and interpret its calendar date and clock time in the supplied IANA timezone. Do not use UTC's calendar date as the user's local date when they differ, and do not use the server's clock or timezone.
+- Resolve relative expressions using that local context when reliable: "yesterday" is the previous local calendar date; "this morning" uses the current local date but does not imply a clock time unless the note provides one; "last night" refers to the most recent local night period, using the local calendar date on which that night began.
+- Return null when a date or time cannot be determined reliably from the note and reference context.
 - Do not derive event dates from when the note was recorded.
 - If a duration is given without start and end times, preserve the duration and leave both times null.
+
+Reference date and timezone:
+- Current timestamp (ISO 8601 UTC instant): ${input.data.currentDateTime}
+- User's IANA timezone: ${input.data.timeZone}
 
 User's note:
 ${input.data.text}

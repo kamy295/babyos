@@ -39,8 +39,18 @@ describe("processQuickCapture", () => {
       expect.objectContaining({
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: "Baby slept for two hours" }),
       }),
+    );
+    const requestBody = JSON.parse(
+      fetchMock.mock.calls[0]?.[1]?.body as string,
+    ) as { text: string; currentDateTime: string; timeZone: string };
+    expect(requestBody.text).toBe("Baby slept for two hours");
+    expect(requestBody.currentDateTime).toMatch(/^\d{4}-\d{2}-\d{2}T.*Z$/);
+    expect(new Date(requestBody.currentDateTime).toISOString()).toBe(
+      requestBody.currentDateTime,
+    );
+    expect(requestBody.timeZone).toBe(
+      Intl.DateTimeFormat().resolvedOptions().timeZone,
     );
 
     expect(result).toEqual([mockEvent]);
