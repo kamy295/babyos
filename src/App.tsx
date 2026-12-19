@@ -49,6 +49,10 @@ import EditEventDrawer, {
   type EventUpdates,
 } from "./features/timeline/EditEventDrawer";
 import {
+  deleteEventRequest,
+  updateEventRequest,
+} from "./features/timeline/eventMutationApi";
+import {
   createSleepEvent,
   completeSleepEvent,
 } from "./features/sleep/sleepApi";
@@ -372,18 +376,7 @@ function App() {
     setDeletingEventId(eventId);
 
     try {
-      const response = await fetch(
-        `/api/events/${eventId}`,
-        {
-          method: "DELETE",
-        },
-      );
-
-      const result = await response.json();
-
-      if (!response.ok) {
-        throw new Error(result.error || "Unable to delete event.");
-      }
+      await deleteEventRequest(eventId);
 
       await fetchEvents();
       refreshTimeline();
@@ -413,22 +406,7 @@ function App() {
     setIsSavingEvent(true);
 
     try {
-      const response = await fetch(
-        `/api/events/${eventId}`,
-        {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(updates),
-        },
-      );
-
-      const result = await response.json();
-
-      if (!response.ok) {
-        throw new Error(result.error || "Unable to update event.");
-      }
+      await updateEventRequest(eventId, updates);
 
       await fetchEvents();
       refreshTimeline();
