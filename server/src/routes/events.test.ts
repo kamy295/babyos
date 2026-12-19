@@ -37,6 +37,27 @@ const eventInput = {
   durationMinutes: null,
 };
 
+const eventId = "00000000-0000-4000-8000-000000000001";
+
+function requestEventMutation(method: "POST" | "PATCH", input: unknown) {
+  return app.request(
+    method === "POST" ? "/api/events" : `/api/events/${eventId}`,
+    {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+function mockEventMutationSuccess(method: "POST" | "PATCH") {
+  if (method === "POST") {
+    vi.mocked(createBabyEvent).mockResolvedValue({ id: "event-1" } as never);
+  } else {
+    vi.mocked(updateBabyEvent).mockResolvedValue({ id: "event-1" } as never);
+  }
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
 });
@@ -172,4 +193,108 @@ describe("POST /api/events", () => {
       expect(createBabyEvent).not.toHaveBeenCalled();
     },
   );
+});
+
+describe.each(["POST", "PATCH"] as const)(
+  "%s /api/events event validation",
+  (method) => {
+    const successfulStatus = method === "POST" ? 201 : 200;
+    const mutationRepository =
+      method === "POST" ? createBabyEvent : updateBabyEvent;
+
+    it.each(["00:00", "13:45", "23:59:59"])(
+      "accepts valid %s time values",
+      async (time) => {
+        mockEventMutationSuccess(method);
+        const response = await requestEventMutation(method, {
+          ...eventInput,
+          startTime: time,
+          endTime: time,
+        });
+
+        expect(response.status).toBe(successfulStatus);
+      },
+    );
+
+    it.each([
+      ["startTime", "25:90"],
+      ["endTime", "25:90"],
+      ["startTime", "24:00"],
+      ["endTime", "12:60"],
+      ["startTime", "12:30:60"],
+      ["endTime", "9:00"],
+    ] as const)("rejects invalid %s value %s", async (field, value) => {
+      const response = await requestEventMutation(method, {
+        ...eventInput,
+        [field]: value,
+      });
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({
+        error: "Invalid event data.",
+      });
+      expect(mutationRepository).not.toHaveBeenCalled();
+    });
+
+    it.each([0, 150, 0.5])("accepts non-negative quantity %s", async (quantity) => {
+      mockEventMutationSuccess(method);
+      const response = await requestEventMutation(method, {
+        ...eventInput,
+        category: "Feeding",
+        quantity,
+      });
+
+      expect(response.status).toBe(successfulStatus);
+    });
+
+    it("rejects a negative quantity", async () => {
+      const response = await requestEventMutation(method, {
+        ...eventInput,
+        category: "Feeding",
+        quantity: -1,
+      });
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({
+        error: "Invalid event data.",
+      });
+      expect(mutationRepository).not.toHaveBeenCalled();
+    });
+
+    it("rejects a category outside the existing enum", async () => {
+      const response = await requestEventMutation(method, {
+        ...eventInput,
+        category: "Diaper",
+      });
+
+      expect(response.status).toBe(400);
+      expect(mutationRepository).not.toHaveBeenCalled();
+    });
+
+    it("keeps nullable fields and optional media URL valid", async () => {
+      mockEventMutationSuccess(method);
+      const input = {
+        ...eventInput,
+        startTime: null,
+        endTime: null,
+        quantity: null,
+        unit: null,
+        durationMinutes: null,
+      };
+      const response = await requestEventMutation(method, input);
+
+      expect(response.status).toBe(successfulStatus);
+    });
+  },
+);
+
+describe("POST /api/events optional event date", () => {
+  it("accepts an omitted eventDate", async () => {
+    vi.mocked(createBabyEvent).mockResolvedValue({ id: "event-1" } as never);
+    const input = { ...eventInput, eventDate: undefined };
+
+    const response = await requestEventMutation("POST", input);
+
+    expect(response.status).toBe(201);
+  });
 });
