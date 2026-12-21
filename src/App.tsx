@@ -814,7 +814,7 @@ function App() {
     <main className="app">
       <header className="app-header">
         <div className="brand">
-          <img src="/babyos-logo-new.png" alt="BabyOS" className="brand-logo" />
+          <img src="/babyos-logo-new.webp" alt="BabyOS" className="brand-logo" />
         </div>
 
         <div className="header-actions">
