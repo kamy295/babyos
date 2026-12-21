@@ -49,6 +49,23 @@ describe("POST /api/captures/confirm", () => {
     expect(confirmFamilyCapture).toHaveBeenCalledWith(validPayload);
   });
 
+  it("accepts and forwards an unknown event date as null", async () => {
+    vi.mocked(confirmFamilyCapture).mockResolvedValue({ id: "capture-1" });
+    const payload = {
+      ...validPayload,
+      events: [{ ...validEvent, eventDate: null }],
+    };
+
+    const response = await app.request("/api/captures/confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    expect(response.status).toBe(201);
+    expect(confirmFamilyCapture).toHaveBeenCalledWith(payload);
+  });
+
   it("ignores a forged tracker marker on Quick Capture events", async () => {
     vi.mocked(confirmFamilyCapture).mockResolvedValue({
       id: "capture-1",

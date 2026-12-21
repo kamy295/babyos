@@ -62,7 +62,7 @@ Busy parents of babies and toddlers who want a simple way to:
 - Edit and delete tasks.
 - Filter tasks by status.
 
-**Current persistence:** Browser localStorage.
+**Current persistence:** Supabase.
 
 ### 4. Sleep Tracker
 
@@ -71,7 +71,7 @@ Busy parents of babies and toddlers who want a simple way to:
 - Retry support when initial event loading fails.
 - Sleep action state management.
 
-Sleep tracking and its integration with the main timeline and database are still being developed.
+Sleep sessions are persisted in Supabase using the existing `baby_events` model. Further Sleep Tracker and Timeline integration is still being developed.
 
 ### 5. AskBabyOS
 
@@ -120,8 +120,8 @@ BabyOS uses a Node.js backend and Supabase PostgreSQL to manage family and baby 
 | --------------- | --------------------------------- |
 | Original notes  | Supabase                          |
 | Timeline events | Supabase                          |
-| Tasks           | Browser localStorage              |
-| Sleep tracking  | Local state / ongoing integration |
+| Tasks           | Supabase                          |
+| Sleep sessions  | Supabase (`baby_events`)          |
 
 ## Technology Stack
 
@@ -250,8 +250,7 @@ The production build validates both frontend and backend TypeScript before gener
 - Authentication is not yet implemented.
 - Multi-user family collaboration is not yet available.
 - Production-ready Row Level Security policies are pending.
-- Tasks are currently persisted in browser localStorage.
-- Sleep tracking and complete database integration are still in progress.
+- Sleep sessions persist in Supabase; full Sleep Tracker and Timeline integration remains in progress.
 - AskBabyOS question-answering functionality requires further implementation and verification.
 - Development family and baby IDs are configured through environment variables.
 - Production deployment and security hardening are pending.
@@ -276,12 +275,12 @@ The production build validates both frontend and backend TypeScript before gener
 - [x] AskBabyOS interface
 - [x] Frontend and backend TypeScript checks
 - [x] Core input validation and error handling
+- [x] Persist tasks in Supabase
+- [x] Persist sleep sessions in Supabase
 
 ### Phase 2 — Data and Tracking
 
 - [ ] Complete Sleep Tracker and Timeline integration
-- [ ] Persist sleep sessions in Supabase
-- [ ] Persist tasks in Supabase
 - [ ] Daily and weekly baby activity summaries
 - [ ] Complete AskBabyOS question-answering workflow
 
