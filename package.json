@@ -7,7 +7,7 @@
     "dev": "vite",
     "dev:server": "tsx watch server/src/index.ts",
     "test": "vitest run",
-    "build": "npm test && npm run lint && tsc -b && vite build",
+    "build": "npm test && npm run lint && tsc -b && npx tsc --noEmit -p server/tsconfig.json && vite build",
     "lint": "eslint .",
     "preview": "vite preview"
   },
