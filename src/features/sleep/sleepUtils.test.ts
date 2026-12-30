@@ -52,11 +52,16 @@ describe("createPastSleepInterval", () => {
   );
 
   it("preserves future start and wake-time validation", () => {
+    const futureStart = new Date(now.getTime() + 60_000).toISOString();
+    const startWithFutureWakeTime = new Date(
+      now.getTime() - 30 * 60_000,
+    ).toISOString();
+
     expect(
-      createPastSleepInterval("2026-11-26T10:00", "1", "0", now),
+      createPastSleepInterval(futureStart, "1", "0", now),
     ).toEqual({ ok: false, error: "Sleep start time cannot be in the future." });
     expect(
-      createPastSleepInterval("2026-11-25T11:30", "1", "0", now),
+      createPastSleepInterval(startWithFutureWakeTime, "1", "0", now),
     ).toEqual({
       ok: false,
       error: "Calculated wake-up time cannot be in the future.",
