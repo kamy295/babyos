@@ -26,7 +26,21 @@ export function buildTimelinePageUrl(
     pageSize: String(pageSize),
   });
   if (category !== "All") params.set("category", category);
-  return `http://localhost:3000/api/events?${params.toString()}`;
+  return `/api/events?${params.toString()}`;
+}
+
+export async function getAllEventsCount(
+  fetcher: typeof fetch = fetch,
+  signal?: AbortSignal,
+): Promise<number> {
+  const response = await fetcher(
+    buildTimelinePageUrl(1, DEFAULT_TIMELINE_PAGE_SIZE, "All"),
+    { signal },
+  );
+  if (!response.ok) throw new Error("Unable to load event count.");
+
+  const data = (await response.json()) as TimelinePageResponse<unknown>;
+  return data.pagination.totalRecords;
 }
 
 export function createTimelinePageLoader(fetcher: typeof fetch = fetch) {

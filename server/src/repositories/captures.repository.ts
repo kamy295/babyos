@@ -1,5 +1,4 @@
 import { supabase } from "../lib/supabase";
-import { resolveEventDate } from "../utils/eventDate";
 
 export type ConfirmCaptureInput = {
   content: string;
@@ -30,10 +29,9 @@ export async function confirmFamilyCapture(input: ConfirmCaptureInput) {
     throw new Error("Development family or baby ID is not configured.");
   }
 
-  const now = new Date();
   const events = input.events.map((event) => ({
     ...event,
-    eventDate: resolveEventDate(event.eventDate, now),
+    eventDate: event.eventDate || null,
   }));
 
   const { data, error } = await supabase.rpc("confirm_family_capture", {

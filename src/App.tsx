@@ -10,6 +10,7 @@ import {
   buildTimelinePageUrl,
   createTimelinePageLoader,
   DEFAULT_TIMELINE_PAGE_SIZE,
+  getAllEventsCount,
   type TimelinePagination,
 } from "./features/timeline/timelineApi";
 import {
@@ -35,10 +36,13 @@ import {
 } from "./features/tasks/taskMigration";
 import AskBabyOS from "./features/ask/AskBabyOS";
 import SleepTracker from "./features/sleep/SleepTracker";
+import { createSleepEventsLoader } from "./features/sleep/sleepEventsApi";
 import {
   processQuickCapture,
   saveQuickCapture,
   updateQuickCaptureDraftEvent,
+  type QuickCaptureDraftField,
+  type QuickCaptureDraftFieldValue,
   type QuickCaptureDraftEvent,
 } from "./features/capture/quickCaptureApi";
 import ToastContainer from "./components/notifications/ToastContainer";
@@ -46,6 +50,10 @@ import { useNotification } from "./components/notifications/useNotification";
 import EditEventDrawer, {
   type EventUpdates,
 } from "./features/timeline/EditEventDrawer";
+import {
+  deleteEventRequest,
+  updateEventRequest,
+} from "./features/timeline/eventMutationApi";
 import {
   createSleepEvent,
   completeSleepEvent,
@@ -76,10 +84,6 @@ type ApiEvent = {
   media_url?: string | null;
   recorded_at: string;
   created_at: string;
-};
-
-type EventsApiResponse = {
-  events: ApiEvent[];
 };
 
 function mapApiEvent(event: ApiEvent): FamilyEvent {
@@ -191,8 +195,10 @@ function App() {
   const [editTaskDueDate, setEditTaskDueDate] = useState("");
 
   const [events, setEvents] = useState<FamilyEvent[]>([]);
-  const [isLoadingEvents, setIsLoadingEvents] = useState(true);
-  const [eventsError, setEventsError] = useState("");
+  const [sleepEventsError, setSleepEventsError] = useState("");
+  const [isLoadingSleepEvents, setIsLoadingSleepEvents] = useState(true);
+  const sleepEventsLoader = useRef(createSleepEventsLoader<ApiEvent>());
+  const [allEventsCount, setAllEventsCount] = useState(0);
   const [timelineEvents, setTimelineEvents] = useState<FamilyEvent[]>([]);
   const [timelinePagination, setTimelinePagination] =
     useState<TimelinePagination>({
@@ -360,8 +366,8 @@ function App() {
 
   const handleUpdateDraftEvent = (
     index: number,
-    field: "content" | "category" | "mediaUrl" | "startTime" | "endTime",
-    value: string,
+    field: QuickCaptureDraftField,
+    value: QuickCaptureDraftFieldValue,
   ) => {
     setDraftEvents((previousEvents) =>
       updateQuickCaptureDraftEvent(previousEvents, index, field, value),
@@ -372,18 +378,7 @@ function App() {
     setDeletingEventId(eventId);
 
     try {
-      const response = await fetch(
-        `http://localhost:3000/api/events/${eventId}`,
-        {
-          method: "DELETE",
-        },
-      );
-
-      const result = await response.json();
-
-      if (!response.ok) {
-        throw new Error(result.error || "Unable to delete event.");
-      }
+      await deleteEventRequest(eventId);
 
       await fetchEvents();
       refreshTimeline();
@@ -413,22 +408,7 @@ function App() {
     setIsSavingEvent(true);
 
     try {
-      const response = await fetch(
-        `http://localhost:3000/api/events/${eventId}`,
-        {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(updates),
-        },
-      );
-
-      const result = await response.json();
-
-      if (!response.ok) {
-        throw new Error(result.error || "Unable to update event.");
-      }
+      await updateEventRequest(eventId, updates);
 
       await fetchEvents();
       refreshTimeline();
@@ -715,46 +695,34 @@ function App() {
   }, [theme]);
 
   const fetchEvents = useCallback(
-    async (options?: { signal?: AbortSignal; showLoading?: boolean }) => {
-      const { signal, showLoading = false } = options ?? {};
-
-      if (showLoading) {
-        setIsLoadingEvents(true);
-      }
-
-      setEventsError("");
+    async (options?: { signal?: AbortSignal }) => {
+      const { signal } = options ?? {};
+      let isCurrentRequest = true;
+      setIsLoadingSleepEvents(true);
+      setSleepEventsError("");
 
       try {
-        const response = await fetch(
-          "http://localhost:3000/api/events?category=Sleep",
-          {
-            signal,
-          },
-        );
-
-        if (!response.ok) {
-          throw new Error("Unable to load timeline events.");
-        }
-
-        const result: EventsApiResponse = await response.json();
-
-        const mappedEvents = result.events.map(mapApiEvent);
-
-        setEvents(mappedEvents);
-        setAreEventsLoaded(true);
-      } catch (error) {
-        if (error instanceof Error && error.name === "AbortError") {
+        const result = await sleepEventsLoader.current(signal);
+        if (result.status === "stale") {
+          isCurrentRequest = false;
           return;
         }
 
-        setEventsError(
+        setEvents(result.events.map(mapApiEvent));
+        setAreEventsLoaded(true);
+      } catch (error) {
+        if (signal?.aborted) {
+          isCurrentRequest = false;
+          return;
+        }
+        setSleepEventsError(
           error instanceof Error
             ? error.message
-            : "Something went wrong while loading events.",
+            : "Something went wrong while loading sleep events.",
         );
       } finally {
-        if (!signal?.aborted && showLoading) {
-          setIsLoadingEvents(false);
+        if (!signal?.aborted && isCurrentRequest) {
+          setIsLoadingSleepEvents(false);
         }
       }
     },
@@ -766,11 +734,24 @@ function App() {
 
     void fetchEvents({
       signal: controller.signal,
-      showLoading: true,
     });
 
     return () => controller.abort();
   }, [fetchEvents]);
+
+  useEffect(() => {
+    if (activeFilter === "All") return;
+
+    const controller = new AbortController();
+    void getAllEventsCount(fetch, controller.signal)
+      .then(setAllEventsCount)
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        console.error("Failed to load total event count:", error);
+      });
+
+    return () => controller.abort();
+  }, [activeFilter, timelineRefreshVersion]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -786,6 +767,9 @@ function App() {
         if (result.status === "stale") return;
 
         const { pagination } = result.data;
+        if (activeFilter === "All") {
+          setAllEventsCount(pagination.totalRecords);
+        }
         const validPage = getTimelineFallbackPage(
           timelinePage,
           pagination.totalPages,
@@ -830,7 +814,7 @@ function App() {
     <main className="app">
       <header className="app-header">
         <div className="brand">
-          <img src="/babyos-logo-new.png" alt="BabyOS" className="brand-logo" />
+          <img src="/babyos-logo-new.webp" alt="BabyOS" className="brand-logo" />
         </div>
 
         <div className="header-actions">
@@ -906,7 +890,7 @@ function App() {
           <article className="overview-card">
             <span className="card-icon">📅</span>
             <p>Timeline</p>
-            <h3>{savedNotes.length} moments</h3>
+            <h3>{allEventsCount} moments</h3>
           </article>
         </div>
       </section>
@@ -933,6 +917,9 @@ function App() {
           onEndSleep={handleEndSleep}
           onAddSleepSession={handleAddSleepSession}
           areEventsLoaded={areEventsLoaded}
+          isLoadingEvents={isLoadingSleepEvents}
+          eventsError={sleepEventsError}
+          onRetryLoadEvents={() => void fetchEvents()}
           isSleepActionInProgress={isSleepActionInProgress}
         />
       </div>
@@ -970,44 +957,36 @@ function App() {
       </div>
 
       <div id="timeline" className="nav-section">
-        {isLoadingEvents ? (
-          <p>Loading timeline...</p>
-        ) : eventsError ? (
-          <p role="alert">{eventsError}</p>
-        ) : (
-          <>
-            <Timeline
-              events={timelineEvents}
-              activeFilter={activeFilter}
-              onFilterChange={(category) => {
-                if (category !== activeFilter) {
-                  setTimelinePagination((current) => ({ ...current, page: 1 }));
-                }
-                dispatchTimelineView({ type: "category-changed", category });
-              }}
-              pagination={timelinePagination}
-              pageSize={timelinePageSize}
-              isLoading={isLoadingTimeline}
-              error={timelineError}
-              onPageChange={(page) => {
-                dispatchTimelineView({ type: "page-changed", page });
-                setTimelinePagination((current) => ({ ...current, page }));
-              }}
-              onPageSizeChange={(pageSize) => {
-                dispatchTimelineView({ type: "page-size-changed", pageSize });
-                setTimelinePagination((current) => ({
-                  ...current,
-                  page: 1,
-                  pageSize,
-                }));
-              }}
-              onRetry={refreshTimeline}
-              onDeleteEvent={handleDeleteEvent}
-              deletingEventId={deletingEventId}
-              onEditEvent={setEditingEvent}
-            />
-          </>
-        )}
+        <Timeline
+          events={timelineEvents}
+          activeFilter={activeFilter}
+          onFilterChange={(category) => {
+            if (category !== activeFilter) {
+              setTimelinePagination((current) => ({ ...current, page: 1 }));
+            }
+            dispatchTimelineView({ type: "category-changed", category });
+          }}
+          pagination={timelinePagination}
+          pageSize={timelinePageSize}
+          isLoading={isLoadingTimeline}
+          error={timelineError}
+          onPageChange={(page) => {
+            dispatchTimelineView({ type: "page-changed", page });
+            setTimelinePagination((current) => ({ ...current, page }));
+          }}
+          onPageSizeChange={(pageSize) => {
+            dispatchTimelineView({ type: "page-size-changed", pageSize });
+            setTimelinePagination((current) => ({
+              ...current,
+              page: 1,
+              pageSize,
+            }));
+          }}
+          onRetry={refreshTimeline}
+          onDeleteEvent={handleDeleteEvent}
+          deletingEventId={deletingEventId}
+          onEditEvent={setEditingEvent}
+        />
       </div>
 
       <EditEventDrawer

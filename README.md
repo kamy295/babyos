@@ -27,7 +27,7 @@ Busy parents of babies and toddlers who want a simple way to:
 4. Confirm and save the capture.
 5. View saved events in the timeline.
 6. Edit or delete events when needed.
-7. Retrieve information later.
+7. Retrieve previously recorded information.
 
 ## Features
 
@@ -36,9 +36,12 @@ Busy parents of babies and toddlers who want a simple way to:
 - Capture childcare information using natural language.
 - AI-powered event extraction using Google Gemini.
 - Extract structured events from free-form notes.
-- Review and edit suggested events before saving.
+- Interpret relative dates using the current date, time, and browser timezone.
+- Review and edit extracted information before saving.
+- Edit event dates, times, categories, quantities, units, durations, and media links.
 - Confirm or discard extracted events.
 - Preserve original notes alongside extracted events.
+- Validate extracted information before confirmation.
 
 ### 2. Baby Timeline
 
@@ -49,6 +52,7 @@ Busy parents of babies and toddlers who want a simple way to:
 - Delete events with confirmation.
 - Category-specific editing fields.
 - Automatic duration calculation using start and end times.
+- Paginated event retrieval.
 
 ### 3. Task Manager
 
@@ -58,20 +62,22 @@ Busy parents of babies and toddlers who want a simple way to:
 - Edit and delete tasks.
 - Filter tasks by status.
 
-**Current persistence:** Browser localStorage.
+**Current persistence:** Supabase.
 
 ### 4. Sleep Tracker
 
 - Integrated sleep-tracking interface.
-- Sleep session state maintained in browser localStorage.
+- Sleep event loading and error handling.
+- Retry support when initial event loading fails.
+- Sleep action state management.
 
-Further work is planned to integrate sleep sessions with the main timeline and database.
+Sleep sessions are persisted in Supabase using the existing `baby_events` model. Further Sleep Tracker and Timeline integration is still being developed.
 
 ### 5. AskBabyOS
 
 - Integrated assistant interface for interacting with BabyOS information.
 
-The complete question-answering workflow is still under development.
+The complete question-answering workflow and historical information retrieval are still under development.
 
 ### 6. Notifications
 
@@ -88,12 +94,13 @@ The complete question-answering workflow is still under development.
 - Reusable UI components.
 - Right-side drawer interactions.
 - Consistent form styling and validation.
+- Independent loading and error handling for major application sections.
 
 ## Backend and Data
 
-BabyOS uses a backend and relational database to manage family and baby information.
+BabyOS uses a Node.js backend and Supabase PostgreSQL to manage family and baby information.
 
-Implemented backend functionality:
+### Implemented backend functionality
 
 - Hono API server.
 - Supabase PostgreSQL integration.
@@ -103,16 +110,18 @@ Implemented backend functionality:
 - Structured baby events.
 - Atomic capture confirmation.
 - Event retrieval, editing, and deletion.
+- Request validation using Zod.
 - Family- and baby-scoped development data.
+- Gemini-powered Quick Capture extraction.
 
-**Current persistence overview:**
+### Current persistence overview
 
-| Feature         | Persistence  |
-| --------------- | ------------ |
-| Original notes  | Supabase     |
-| Timeline events | Supabase     |
-| Tasks           | localStorage |
-| Sleep sessions  | localStorage |
+| Feature         | Persistence                       |
+| --------------- | --------------------------------- |
+| Original notes  | Supabase                          |
+| Timeline events | Supabase                          |
+| Tasks           | Supabase                          |
+| Sleep sessions  | Supabase (`baby_events`)          |
 
 ## Technology Stack
 
@@ -130,6 +139,7 @@ Implemented backend functionality:
 - Hono
 - TypeScript
 - Zod
+- `@hono/node-server`
 
 ### Database
 
@@ -142,21 +152,110 @@ Implemented backend functionality:
 - Google Gemini
 - `@google/genai`
 
-### Development Tools
+### Testing and Development Tools
 
+- Vitest
+- React Testing Library
 - ESLint
 - TypeScript
 - npm
+
+## Getting Started
+
+### Prerequisites
+
+- Node.js
+- npm
+- A Supabase project
+- A Google Gemini API key
+
+### 1. Clone the repository
+
+```bash
+git clone <repository-url>
+cd babyos
+```
+
+### 2. Install dependencies
+
+```bash
+npm install
+```
+
+### 3. Configure environment variables
+
+Create a `.env` file in the project root.
+
+```env
+# Supabase
+SUPABASE_URL=your_supabase_project_url
+SUPABASE_SECRET_KEY=your_supabase_secret_key
+
+# Development family and baby IDs
+BABYOS_DEV_FAMILY_ID=your_family_id
+BABYOS_DEV_BABY_ID=your_baby_id
+
+# Google Gemini
+GEMINI_API_KEY=your_gemini_api_key
+GEMINI_MODEL=your_supported_gemini_model
+
+# Backend
+PORT=3000
+```
+
+Use the values from your own Supabase project and Google AI configuration. Keep this file private and never commit secrets to Git.
+
+### 4. Set up the database
+
+- Create a Supabase PostgreSQL project.
+- Apply the SQL migration files in the repository's migration directory in their intended order.
+- Configure the development family and baby IDs using records created in your database.
+- Ensure the backend environment variables point to the correct Supabase project.
+
+### 5. Start the backend
+
+In one terminal:
+
+```bash
+npm run dev:server
+```
+
+The Hono backend runs on port `3000` by default.
+
+### 6. Start the frontend
+
+In another terminal:
+
+```bash
+npm run dev
+```
+
+Vite starts the frontend development server. API requests under `/api` are proxied to the local backend.
+
+## Available Scripts
+
+| Command              | Description                                                                                           |
+| -------------------- | ----------------------------------------------------------------------------------------------------- |
+| `npm run dev`        | Start the Vite development server                                                                     |
+| `npm run dev:server` | Start the Hono backend in watch mode                                                                  |
+| `npm test`           | Run the test suite                                                                                    |
+| `npm run lint`       | Run ESLint                                                                                            |
+| `npm run build`      | Run tests, lint, frontend TypeScript checking, backend TypeScript checking, and Vite production build |
+| `npm run preview`    | Preview the production frontend build                                                                 |
+
+The production build validates both frontend and backend TypeScript before generating the frontend bundle.
 
 ## Current Limitations
 
 - Authentication is not yet implemented.
 - Multi-user family collaboration is not yet available.
 - Production-ready Row Level Security policies are pending.
-- Tasks and sleep sessions are not yet persisted in Supabase.
-- Sleep Tracker and Timeline integration is pending.
-- AskBabyOS functionality requires further implementation and verification.
+- Sleep sessions persist in Supabase; full Sleep Tracker and Timeline integration remains in progress.
+- AskBabyOS question-answering functionality requires further implementation and verification.
+- Development family and baby IDs are configured through environment variables.
 - Production deployment and security hardening are pending.
+
+**Security note:** BabyOS currently uses development-oriented family and baby context. It should not be exposed publicly with real family data until authentication, authorization, and appropriate database access policies are implemented and verified.
 
 ## Roadmap
 
@@ -169,17 +268,19 @@ Implemented backend functionality:
 - [x] Timeline
 - [x] Event filtering
 - [x] Event editing and deletion
-- [x] Task Manager
+- [x] Task Manager interface
 - [x] Global notifications
 - [x] Light and dark themes
 - [x] Sleep Tracker interface
 - [x] AskBabyOS interface
+- [x] Frontend and backend TypeScript checks
+- [x] Core input validation and error handling
+- [x] Persist tasks in Supabase
+- [x] Persist sleep sessions in Supabase
 
 ### Phase 2 — Data and Tracking
 
-- [ ] Sleep Tracker and Timeline integration
-- [ ] Persist sleep sessions in Supabase
-- [ ] Persist tasks in Supabase
+- [ ] Complete Sleep Tracker and Timeline integration
 - [ ] Daily and weekly baby activity summaries
 - [ ] Complete AskBabyOS question-answering workflow
 
@@ -204,7 +305,7 @@ BabyOS has moved beyond the initial prototype.
 
 The application currently supports AI-assisted childcare capture, persistent event storage, timeline management, task management, notifications, and a sleep-tracking interface.
 
-The next focus is completing data integration, family authentication, and deeper AI-powered functionality.
+The focus is now on improving reliability, completing data integration, strengthening database security, and building out deeper AI-powered functionality.
 
 ---
 

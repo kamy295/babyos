@@ -14,6 +14,9 @@ type SleepTrackerProps = {
   onAddSleepSession: (startTime: string, endTime: string) => Promise<boolean>;
   isSleepActionInProgress: boolean;
   areEventsLoaded: boolean;
+  isLoadingEvents: boolean;
+  eventsError: string;
+  onRetryLoadEvents: () => void;
 };
 
 function formatTime(value: string): string {
@@ -67,6 +70,9 @@ function SleepTracker({
   onEndSleep,
   onAddSleepSession,
   areEventsLoaded,
+  isLoadingEvents,
+  eventsError,
+  onRetryLoadEvents,
   isSleepActionInProgress,
 }: SleepTrackerProps) {
   const [showPastSleepForm, setShowPastSleepForm] = useState(false);
@@ -130,6 +136,25 @@ function SleepTracker({
           <p>Keep track of your baby's sleep sessions.</p>
         </div>
       </div>
+
+      {isLoadingEvents && (
+        <p role="status" aria-live="polite">
+          Loading sleep events...
+        </p>
+      )}
+      {eventsError && (
+        <div role="alert">
+          <p>{eventsError}</p>
+          <button
+            type="button"
+            className="action-button"
+            onClick={onRetryLoadEvents}
+            disabled={isLoadingEvents}
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       <button
         type="button"
@@ -266,9 +291,15 @@ function SleepTracker({
           <button
             className="sleep-end-button"
             onClick={onEndSleep}
-            disabled={!areEventsLoaded || isSleepActionInProgress}
+            disabled={
+              !areEventsLoaded || isLoadingEvents || isSleepActionInProgress
+            }
           >
-            {isSleepActionInProgress ? "Saving..." : "End Sleep"}
+            {isLoadingEvents
+              ? "Loading..."
+              : isSleepActionInProgress
+                ? "Saving..."
+                : "End Sleep"}
           </button>
         </div>
       ) : (
@@ -277,10 +308,14 @@ function SleepTracker({
           <button
             className="sleep-start-button"
             onClick={onStartSleep}
-            disabled={!areEventsLoaded || isSleepActionInProgress}
+            disabled={
+              !areEventsLoaded || isLoadingEvents || isSleepActionInProgress
+            }
           >
-            {!areEventsLoaded
+            {isLoadingEvents
               ? "Loading..."
+              : !areEventsLoaded
+                ? "Unavailable"
               : isSleepActionInProgress
                 ? "Starting..."
                 : "Start Sleep"}

@@ -33,6 +33,43 @@ const postJson = (path: string, body: unknown) =>
     body: JSON.stringify(body),
   });
 
+const quickCaptureContext = {
+  currentDateTime: "2026-11-25T12:34:56.000Z",
+  timeZone: "Asia/Kolkata",
+};
+
+function postQuickCapture(body: Record<string, unknown>) {
+  return postJson("/api/ai/quick-capture", {
+    ...quickCaptureContext,
+    ...body,
+  });
+}
+
+const quickCaptureEvent = {
+  content: "Baby slept from 1 PM to 3 PM",
+  category: "Sleep",
+  eventDate: null,
+  startTime: "13:00",
+  endTime: "15:00",
+  quantity: null,
+  unit: null,
+  durationMinutes: 120,
+};
+
+async function requestQuickCaptureEvents(events: unknown[]) {
+  generateContent.mockResolvedValue({ text: JSON.stringify({ events }) });
+  return postQuickCapture({ text: "Baby slept from 1 PM to 3 PM" });
+}
+
+async function expectInvalidQuickCaptureEvents(events: unknown[]) {
+  const response = await requestQuickCaptureEvents(events);
+
+  expect(response.status).toBe(502);
+  await expect(response.json()).resolves.toEqual({
+    error: "Unable to process your note right now. Please try again.",
+  });
+}
+
 const savedNotes = [
   {
     id: "note-uuid-1",
@@ -88,15 +125,31 @@ afterEach(() => {
 
 describe("POST /api/ai/quick-capture", () => {
   it("returns 400 when the input is invalid", async () => {
-    const response = await postJson("/api/ai/quick-capture", { text: "" });
+    const response = await postQuickCapture({ text: "" });
 
     expect(response.status).toBe(400);
+  });
+
+  it.each([
+    ["an invalid timestamp", { currentDateTime: "not-a-timestamp" }],
+    ["a timestamp without timezone information", { currentDateTime: "2026-11-25T12:34:56" }],
+    ["a missing timezone", { timeZone: undefined }],
+    ["an empty timezone", { timeZone: "   " }],
+    ["an overlong timezone", { timeZone: "x".repeat(101) }],
+  ])("returns 400 for %s", async (_caseName, invalidContext) => {
+    const response = await postQuickCapture({
+      text: "Baby slept yesterday",
+      ...invalidContext,
+    });
+
+    expect(response.status).toBe(400);
+    expect(generateContent).not.toHaveBeenCalled();
   });
 
   it("returns 500 when the Gemini API key is missing", async () => {
     vi.stubEnv("GEMINI_API_KEY", "");
 
-    const response = await postJson("/api/ai/quick-capture", {
+    const response = await postQuickCapture({
       text: "Baby slept from 1 PM to 3 PM",
     });
 
@@ -122,19 +175,65 @@ describe("POST /api/ai/quick-capture", () => {
 
     generateContent.mockResolvedValue({ text: JSON.stringify({ events }) });
 
-    const response = await postJson("/api/ai/quick-capture", {
+    const response = await postQuickCapture({
       text: "Baby slept from 1 PM to 3 PM",
     });
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ events });
     expect(generateContent).toHaveBeenCalledOnce();
+    const prompt = generateContent.mock.calls[0]?.[0]?.contents as string;
+    expect(prompt).toContain(quickCaptureContext.currentDateTime);
+    expect(prompt).toContain(quickCaptureContext.timeZone);
+    expect(prompt).toContain("Do not use UTC's calendar date");
+    expect(prompt).toContain("not use the server's clock or timezone");
+  });
+
+  it("accepts exactly 20 valid events without truncating them", async () => {
+    const events = Array.from({ length: 20 }, (_, index) => ({
+      ...quickCaptureEvent,
+      content: `Sleep event ${index + 1}`,
+    }));
+    const response = await requestQuickCaptureEvents(events);
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ events });
+  });
+
+  it("rejects more than 20 events", async () => {
+    await expectInvalidQuickCaptureEvents(
+      Array.from({ length: 21 }, (_, index) => ({
+        ...quickCaptureEvent,
+        content: `Sleep event ${index + 1}`,
+      })),
+    );
+  });
+
+  it("rejects an empty events array", async () => {
+    await expectInvalidQuickCaptureEvents([]);
+  });
+
+  it.each([
+    ["invalid category", { category: "Diaper" }],
+    ["invalid date", { eventDate: "2026-02-30" }],
+    ["impossible time", { startTime: "25:90" }],
+    ["time with seconds outside the confirmation format", { endTime: "15:00:00" }],
+    ["negative quantity", { quantity: -1 }],
+    ["negative duration", { durationMinutes: -1 }],
+    ["fractional duration", { durationMinutes: 1.5 }],
+    ["empty content", { content: "" }],
+    ["whitespace-only content", { content: "   " }],
+    ["content over 2000 characters", { content: "x".repeat(2001) }],
+  ])("rejects %s", async (_caseName, override) => {
+    await expectInvalidQuickCaptureEvents([
+      { ...quickCaptureEvent, ...override },
+    ]);
   });
 
   it("returns 502 when Gemini returns malformed JSON", async () => {
     generateContent.mockResolvedValue({ text: "This is not valid JSON" });
 
-    const response = await postJson("/api/ai/quick-capture", {
+    const response = await postQuickCapture({
       text: "Baby slept from 1 PM to 3 PM",
     });
 
@@ -151,7 +250,7 @@ describe("POST /api/ai/quick-capture", () => {
       }),
     });
 
-    const response = await postJson("/api/ai/quick-capture", {
+    const response = await postQuickCapture({
       text: "Baby slept from 1 PM to 3 PM",
     });
 

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Task } from "../../types/tasks";
+import type { LegacyTaskInput } from "./taskApi";
 import {
   LEGACY_TASKS_STORAGE_KEY,
   LEGACY_TASKS_SOURCE_ID_KEY,
@@ -150,7 +151,9 @@ describe("localStorage task migration", () => {
     const duplicateTasks = [legacyTask(7), { ...legacyTask(7), title: "Call clinic" }];
     const storage = new MemoryStorage();
     storage.setItem(LEGACY_TASKS_STORAGE_KEY, JSON.stringify(duplicateTasks));
-    const importBatch = vi.fn().mockResolvedValue(undefined);
+    const importBatch = vi
+      .fn<(tasks: LegacyTaskInput[]) => Promise<void>>()
+      .mockResolvedValue(undefined);
     const fetchTasks = vi.fn().mockResolvedValue([
       { ...persisted(duplicateTasks[0]!), legacyId: "source-test:7:1" },
       {

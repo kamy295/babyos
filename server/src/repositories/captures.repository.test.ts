@@ -126,7 +126,49 @@ describe("confirmFamilyCapture", () => {
     );
   });
 
-  it("resolves missing capture event dates in Kolkata and preserves per-event media URLs", async () => {
+  it("preserves valid and unknown capture event dates and other event fields", async () => {
+    const input = {
+      ...captureInput,
+      events: [
+        {
+          ...captureInput.events[0]!,
+          eventDate: "2026-02-28",
+          quantity: 125,
+          unit: "ml",
+          mediaUrl: "https://drive.google.com/one",
+        },
+        {
+          ...captureInput.events[0]!,
+          eventDate: null,
+          mediaUrl: "https://photos.google.com/two",
+        },
+      ],
+    };
+    mocks.rpc.mockResolvedValue({ data: { captureId: "capture-3" }, error: null });
+
+    await confirmFamilyCapture(input);
+
+    expect(mocks.rpc).toHaveBeenCalledOnce();
+    expect(mocks.rpc).toHaveBeenCalledWith(
+      "confirm_family_capture",
+      expect.objectContaining({
+        p_events: [
+          expect.objectContaining({
+            eventDate: "2026-02-28",
+            quantity: 125,
+            unit: "ml",
+            mediaUrl: "https://drive.google.com/one",
+          }),
+          expect.objectContaining({
+            eventDate: null,
+            mediaUrl: "https://photos.google.com/two",
+          }),
+        ],
+      }),
+    );
+  });
+
+  it("preserves null dates for omitted or empty confirmation dates", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-01T18:30:00.000Z"));
     const input = {
@@ -137,7 +179,7 @@ describe("confirmFamilyCapture", () => {
         { ...captureInput.events[0]!, eventDate: "", mediaUrl: null },
       ],
     };
-    mocks.rpc.mockResolvedValue({ data: { captureId: "capture-3" }, error: null });
+    mocks.rpc.mockResolvedValue({ data: { captureId: "capture-4" }, error: null });
 
     await confirmFamilyCapture(input);
 
@@ -145,9 +187,9 @@ describe("confirmFamilyCapture", () => {
       "confirm_family_capture",
       expect.objectContaining({
         p_events: [
-          expect.objectContaining({ eventDate: "2026-01-02", mediaUrl: "https://drive.google.com/one" }),
-          expect.objectContaining({ eventDate: "2026-01-02", mediaUrl: "https://photos.google.com/two" }),
-          expect.objectContaining({ eventDate: "2026-01-02", mediaUrl: null }),
+          expect.objectContaining({ eventDate: null, mediaUrl: "https://drive.google.com/one" }),
+          expect.objectContaining({ eventDate: null, mediaUrl: "https://photos.google.com/two" }),
+          expect.objectContaining({ eventDate: null, mediaUrl: null }),
         ],
       }),
     );
