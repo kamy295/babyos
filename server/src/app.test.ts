@@ -90,4 +90,13 @@ describe("Vercel health app", () => {
 
     expect(response.status).toBe(404);
   });
+
+  it("requires authentication for GET /api/me on the Vercel handler", async () => {
+    const response = await apiHandler.fetch(
+      new Request("https://babyos.example/api/me"),
+    );
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+  });
 });
