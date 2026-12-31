@@ -1,10 +1,31 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  deleteEventRequest,
-  updateEventRequest,
-} from "./eventMutationApi";
+import type { AuthenticatedApiContext } from "../../lib/authenticatedApi";
+import { deleteEventRequest, updateEventRequest } from "./eventMutationApi";
+
+const auth: AuthenticatedApiContext = {
+  getAccessToken: () => "jwt-token",
+  familyId: "fam-1",
+  babyId: "baby-1",
+};
+
+const authHeaders = {
+  Authorization: "Bearer jwt-token",
+  "X-Family-Id": "fam-1",
+  "X-Baby-Id": "baby-1",
+};
 
 const errorResponses = [
+  {
+    name: "structured middleware JSON error",
+    body: JSON.stringify({
+      error: {
+        code: "FAMILY_ACCESS_DENIED",
+        message: "You do not have access to the requested family.",
+      },
+    }),
+    contentType: "application/json",
+    expected: "You do not have access to the requested family.",
+  },
   {
     name: "JSON error",
     body: JSON.stringify({ error: "Event is locked." }),
@@ -41,30 +62,51 @@ const mutations = [
   {
     name: "update",
     request: (fetcher: typeof fetch) =>
-      updateEventRequest("event-1", { content: "Updated event" }, fetcher),
+      updateEventRequest("event-1", { content: "Updated event" }, auth, fetcher),
     fallback: "Unable to update event.",
-    expectedRequest: [
-      "/api/events/event-1",
-      {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: "Updated event" }),
-      },
-    ],
+    expectedUrl: "/api/events/event-1",
+    expectedMethod: "PATCH",
+    expectedHeaders: { "Content-Type": "application/json", ...authHeaders },
+    expectedBody: JSON.stringify({ content: "Updated event" }),
   },
   {
     name: "delete",
     request: (fetcher: typeof fetch) =>
-      deleteEventRequest("event-1", fetcher),
+      deleteEventRequest("event-1", auth, fetcher),
     fallback: "Unable to delete event.",
-    expectedRequest: ["/api/events/event-1", { method: "DELETE" }],
+    expectedUrl: "/api/events/event-1",
+    expectedMethod: "DELETE",
+    expectedHeaders: authHeaders,
+    expectedBody: undefined,
   },
 ];
+
+function expectRequestMatch(
+  fetcher: ReturnType<typeof vi.fn<typeof fetch>>,
+  expectedUrl: string,
+  expectedMethod: string,
+  expectedHeaders: Record<string, string>,
+  expectedBody: string | undefined,
+) {
+  expect(fetcher).toHaveBeenCalledOnce();
+  const [url, init] = fetcher.mock.calls[0] ?? [];
+  expect(url).toBe(expectedUrl);
+  expect(init?.method).toBe(expectedMethod);
+  expect(init?.body).toBe(expectedBody);
+
+  const actualHeaders = new Headers(init?.headers);
+  for (const [key, value] of Object.entries(expectedHeaders)) {
+    expect(actualHeaders.get(key)).toBe(value);
+  }
+}
 
 describe.each(mutations)("$name event request", ({
   request,
   fallback,
-  expectedRequest,
+  expectedUrl,
+  expectedMethod,
+  expectedHeaders,
+  expectedBody,
 }) => {
   it.each(errorResponses)("handles a $name safely", async (errorResponse) => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
@@ -79,7 +121,13 @@ describe.each(mutations)("$name event request", ({
         ? fallback
         : errorResponse.expected,
     );
-    expect(fetcher).toHaveBeenCalledWith(...expectedRequest);
+    expectRequestMatch(
+      fetcher,
+      expectedUrl,
+      expectedMethod,
+      expectedHeaders,
+      expectedBody,
+    );
   });
 
   it("keeps successful response handling", async () => {
@@ -88,6 +136,12 @@ describe.each(mutations)("$name event request", ({
       .mockResolvedValue(Response.json({ message: "Event saved." }));
 
     await expect(request(fetcher)).resolves.toBeUndefined();
-    expect(fetcher).toHaveBeenCalledWith(...expectedRequest);
+    expectRequestMatch(
+      fetcher,
+      expectedUrl,
+      expectedMethod,
+      expectedHeaders,
+      expectedBody,
+    );
   });
 });

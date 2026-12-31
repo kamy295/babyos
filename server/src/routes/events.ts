@@ -1,50 +1,35 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { optionalMediaUrlSchema } from "../schemas/mediaUrl";
+import {
+  createAuthMiddleware,
+  type UserClientFactory,
+} from "../middleware/auth.js";
+import {
+  getAuthenticatedBabyContext,
+  requireBabyContext,
+  type BabyContextEnv,
+} from "../middleware/babyContext.js";
+import { requireFamilyContext } from "../middleware/familyContext.js";
+import { optionalMediaUrlSchema } from "../schemas/mediaUrl.js";
 import {
   createBabyEvent,
   deleteBabyEvent,
   getBabyEvents,
-  getBabyEventsPage,
   updateBabyEvent,
-} from "../repositories/events.repository";
-
-const events = new Hono();
+} from "../repositories/events.repository.js";
 
 const uuidSchema = z.string().uuid();
-const PAGE_SIZES = [5, 10, 15, 20, 50] as const;
-const pageQuerySchema = z
-  .object({
-    page: z.coerce.number().int().safe().positive().default(1),
-    pageSize: z
-      .coerce
-      .number()
-      .int()
-      .refine((value) => PAGE_SIZES.some((size) => size === value), {
-        message: "Unsupported page size.",
-      })
-      .default(10),
-    category: z
-      .enum([
-        "All",
-        "Sleep",
-        "Feeding",
-        "Activity",
-        "Health",
-        "Milestone",
-        "General",
-      ])
-      .optional(),
-  })
-  .superRefine(({ page, pageSize }, context) => {
-    if (page > Math.floor(Number.MAX_SAFE_INTEGER / pageSize)) {
-      context.addIssue({
-        code: "custom",
-        path: ["page"],
-        message: "Page number is too large.",
-      });
-    }
-  });
+const categoryQuerySchema = z
+  .enum([
+    "All",
+    "Sleep",
+    "Feeding",
+    "Activity",
+    "Health",
+    "Milestone",
+    "General",
+  ])
+  .optional();
 
 const eventSchema = z.object({
   content: z.string().trim().min(1).max(1000),
@@ -69,147 +54,176 @@ const createEventSchema = eventSchema.extend({
   eventDate: z.union([z.iso.date(), z.literal(""), z.null()]).optional(),
 });
 
-// GET all baby events
-events.get("/", async (c) => {
-  try {
-    const query = c.req.query();
-    const isPaginated = "page" in query || "pageSize" in query;
+function logEventsDatabaseFailure(operation: string, error: unknown) {
+  const rawCode =
+    typeof error === "object" && error !== null && "code" in error
+      ? error.code
+      : undefined;
+  const diagnostic =
+    typeof rawCode === "string" && /^[A-Za-z0-9_]{1,20}$/.test(rawCode)
+      ? rawCode
+      : error instanceof Error
+        ? "Error"
+        : "UnclassifiedError";
 
-    if (!isPaginated && "category" in query) {
-      const parsedCategory = pageQuerySchema.shape.category.safeParse(
-        query.category,
-      );
-      if (!parsedCategory.success) {
-        return c.json({ error: "Invalid timeline category." }, 400);
-      }
+  console.error("Baby events database operation failed.", {
+    operation,
+    diagnostic,
+  });
+}
 
-      const result = await getBabyEvents(parsedCategory.data);
-      return c.json({ events: result });
-    }
+export function createEventsRoutes(options?: {
+  createUserClient?: UserClientFactory;
+}) {
+  const events = new Hono<BabyContextEnv>();
+  const authMiddleware = createAuthMiddleware({
+    createUserClient: options?.createUserClient,
+  });
 
-    if (isPaginated) {
-      const parsedQuery = pageQuerySchema.safeParse(query);
-      if (!parsedQuery.success) {
+  events.use("*", authMiddleware, requireFamilyContext, requireBabyContext);
+
+  // GET all baby events
+  events.get("/", async (c) => {
+    try {
+      const query = c.req.query();
+      const isPaginated = Object.keys(query).some((key) => {
+        const normalizedKey = key.toLowerCase();
+        return normalizedKey === "page" || normalizedKey === "pagesize";
+      });
+
+      if (isPaginated) {
         return c.json(
-          { error: "Invalid timeline pagination parameters." },
-          400,
+          { error: "Paginated events are not yet available." },
+          501,
         );
       }
 
-      const { page, pageSize, category } = parsedQuery.data;
-      const result = await getBabyEventsPage(page, pageSize, category);
-      const totalPages = Math.ceil(result.totalRecords / pageSize);
+      const context = getAuthenticatedBabyContext(c);
 
-      return c.json({
-        events: result.events,
-        pagination: {
-          page,
-          pageSize,
-          totalRecords: result.totalRecords,
-          totalPages,
+      if ("category" in query) {
+        const parsedCategory = categoryQuerySchema.safeParse(query.category);
+        if (!parsedCategory.success) {
+          return c.json({ error: "Invalid timeline category." }, 400);
+        }
+
+        const result = await getBabyEvents(context, parsedCategory.data);
+        return c.json({ events: result });
+      }
+
+      const result = await getBabyEvents(context);
+      return c.json({ events: result });
+    } catch (error) {
+      logEventsDatabaseFailure("list", error);
+      return c.json({ error: "Unable to fetch baby events." }, 500);
+    }
+  });
+
+  // CREATE a baby event
+  events.post("/", async (c) => {
+    const body = await c.req.json().catch(() => null);
+    const parsedBody = createEventSchema.safeParse(body);
+
+    if (!parsedBody.success) {
+      return c.json(
+        {
+          error: "Invalid event data.",
+          details: parsedBody.error.flatten(),
         },
-      });
+        400,
+      );
     }
 
-    const result = await getBabyEvents();
-    return c.json({ events: result });
-  } catch (error) {
-    console.error("Failed to fetch baby events:", error);
-    return c.json({ error: "Unable to fetch baby events." }, 500);
-  }
-});
+    try {
+      const result = await createBabyEvent(
+        getAuthenticatedBabyContext(c),
+        parsedBody.data,
+      );
 
-// CREATE a baby event
-events.post("/", async (c) => {
-  const body = await c.req.json().catch(() => null);
-  const parsedBody = createEventSchema.safeParse(body);
+      return c.json({ event: result }, 201);
+    } catch (error) {
+      if (
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        error.code === "23505" &&
+        "message" in error &&
+        typeof error.message === "string" &&
+        error.message.includes("idx_one_active_sleep_per_baby")
+      ) {
+        return c.json({ error: "An active sleep session already exists." }, 409);
+      }
 
-  if (!parsedBody.success) {
-    return c.json(
-      {
-        error: "Invalid event data.",
-        details: parsedBody.error.flatten(),
-      },
-      400,
-    );
-  }
+      logEventsDatabaseFailure("create", error);
+      return c.json({ error: "Unable to create baby event." }, 500);
+    }
+  });
 
-  try {
-    const result = await createBabyEvent(parsedBody.data);
+  // DELETE a baby event
+  events.delete("/:id", async (c) => {
+    const parsedId = uuidSchema.safeParse(c.req.param("id"));
 
-    return c.json({ event: result }, 201);
-  } catch (error) {
-    if (
-      typeof error === "object" &&
-      error !== null &&
-      "code" in error &&
-      error.code === "23505" &&
-      "message" in error &&
-      typeof error.message === "string" &&
-      error.message.includes("idx_one_active_sleep_per_baby")
-    ) {
-      return c.json({ error: "An active sleep session already exists." }, 409);
+    if (!parsedId.success) {
+      return c.json({ error: "Invalid event ID." }, 400);
     }
 
-    console.error("Failed to create baby event:", error);
-    return c.json({ error: "Unable to create baby event." }, 500);
-  }
-});
+    try {
+      const deleted = await deleteBabyEvent(
+        getAuthenticatedBabyContext(c),
+        parsedId.data,
+      );
 
-// DELETE a baby event
-events.delete("/:id", async (c) => {
-  const parsedId = uuidSchema.safeParse(c.req.param("id"));
+      if (!deleted) {
+        return c.json({ error: "Event not found." }, 404);
+      }
 
-  if (!parsedId.success) {
-    return c.json({ error: "Invalid event ID." }, 400);
-  }
+      return c.json({ message: "Event deleted successfully." });
+    } catch (error) {
+      logEventsDatabaseFailure("delete", error);
+      return c.json({ error: "Unable to delete baby event." }, 500);
+    }
+  });
 
-  try {
-    const deleted = await deleteBabyEvent(parsedId.data);
+  events.patch("/:id", async (c) => {
+    const parsedId = uuidSchema.safeParse(c.req.param("id"));
 
-    if (!deleted) {
-      return c.json({ error: "Event not found." }, 404);
+    if (!parsedId.success) {
+      return c.json({ error: "Invalid event ID." }, 400);
     }
 
-    return c.json({ message: "Event deleted successfully." });
-  } catch (error) {
-    console.error("Failed to delete baby event:", error);
-    return c.json({ error: "Unable to delete baby event." }, 500);
-  }
-});
+    const body = await c.req.json().catch(() => null);
+    const parsedBody = eventSchema.safeParse(body);
 
-events.patch("/:id", async (c) => {
-  const parsedId = uuidSchema.safeParse(c.req.param("id"));
-
-  if (!parsedId.success) {
-    return c.json({ error: "Invalid event ID." }, 400);
-  }
-
-  const body = await c.req.json().catch(() => null);
-  const parsedBody = eventSchema.safeParse(body);
-
-  if (!parsedBody.success) {
-    return c.json(
-      {
-        error: "Invalid event data.",
-        details: parsedBody.error.flatten(),
-      },
-      400,
-    );
-  }
-
-  try {
-    const updated = await updateBabyEvent(parsedId.data, parsedBody.data);
-
-    if (!updated) {
-      return c.json({ error: "Event not found." }, 404);
+    if (!parsedBody.success) {
+      return c.json(
+        {
+          error: "Invalid event data.",
+          details: parsedBody.error.flatten(),
+        },
+        400,
+      );
     }
 
-    return c.json({ message: "Event updated successfully." });
-  } catch (error) {
-    console.error("Failed to update baby event:", error);
-    return c.json({ error: "Unable to update baby event." }, 500);
-  }
-});
+    try {
+      const updated = await updateBabyEvent(
+        getAuthenticatedBabyContext(c),
+        parsedId.data,
+        parsedBody.data,
+      );
+
+      if (!updated) {
+        return c.json({ error: "Event not found." }, 404);
+      }
+
+      return c.json({ message: "Event updated successfully." });
+    } catch (error) {
+      logEventsDatabaseFailure("update", error);
+      return c.json({ error: "Unable to update baby event." }, 500);
+    }
+  });
+
+  return events;
+}
+
+const events = createEventsRoutes();
 
 export default events;

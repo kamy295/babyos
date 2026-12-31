@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
   results: [] as unknown[],
 }));
 
-vi.mock("../lib/supabase", () => ({
+vi.mock("../lib/supabase.js", () => ({
   supabase: {
     from: mocks.from,
   },
@@ -21,7 +21,14 @@ vi.mock("../lib/supabase", () => ({
 import {
   completeTrackerSleepSession,
   createTrackerSleepSession,
+  type TrackerSleepContext,
 } from "./sleepSessions.repository";
+
+const defaultContext: TrackerSleepContext = {
+  familyId: "family-1",
+  babyId: "baby-1",
+  userId: "user-1",
+};
 
 const queryBuilder = {
   insert: mocks.insert,
@@ -48,8 +55,6 @@ beforeEach(() => {
   mocks.maybeSingle.mockImplementation(() =>
     Promise.resolve(mocks.results.shift()),
   );
-  vi.stubEnv("BABYOS_DEV_FAMILY_ID", "family-1");
-  vi.stubEnv("BABYOS_DEV_BABY_ID", "baby-1");
 });
 
 afterEach(() => {
@@ -57,11 +62,11 @@ afterEach(() => {
 });
 
 describe("createTrackerSleepSession", () => {
-  it("sets the tracker marker and calculates completed duration on the server", async () => {
+  it("sets created_by, tracker marker, and calculates completed duration on the server", async () => {
     mocks.results.push({ data: { id: "session-1" }, error: null });
 
     await expect(
-      createTrackerSleepSession({
+      createTrackerSleepSession(defaultContext, {
         startTime: new Date("2026-11-23T07:30:00.000Z"),
         endTime: new Date("2026-11-23T08:30:00.000Z"),
       }),
@@ -71,6 +76,7 @@ describe("createTrackerSleepSession", () => {
     expect(mocks.insert).toHaveBeenCalledWith({
       family_id: "family-1",
       baby_id: "baby-1",
+      created_by: "user-1",
       source_note_id: null,
       content: "Sleep session",
       category: "Sleep",
@@ -85,16 +91,39 @@ describe("createTrackerSleepSession", () => {
     });
   });
 
+  it("ignores BABYOS_DEV_* env vars and uses verified context strictly", async () => {
+    vi.stubEnv("BABYOS_DEV_FAMILY_ID", "dev-family");
+    vi.stubEnv("BABYOS_DEV_BABY_ID", "dev-baby");
+    mocks.results.push({ data: { id: "session-family-2" }, error: null });
+
+    await createTrackerSleepSession(
+      { familyId: "family-2", babyId: "baby-2b", userId: "user-2" },
+      {
+        startTime: new Date("2026-11-23T07:30:00.000Z"),
+        endTime: null,
+      },
+    );
+
+    expect(mocks.insert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        family_id: "family-2",
+        baby_id: "baby-2b",
+        created_by: "user-2",
+      }),
+    );
+  });
+
   it("stores active sessions with a null end and duration", async () => {
     mocks.results.push({ data: { id: "session-2" }, error: null });
 
-    await createTrackerSleepSession({
+    await createTrackerSleepSession(defaultContext, {
       startTime: new Date("2026-11-23T07:30:00.000Z"),
       endTime: null,
     });
 
     expect(mocks.insert).toHaveBeenCalledWith(
       expect.objectContaining({
+        created_by: "user-1",
         end_time: null,
         end_date: null,
         duration_minutes: null,
@@ -106,7 +135,7 @@ describe("createTrackerSleepSession", () => {
   it("stores actual IST dates for sessions spanning multiple days", async () => {
     mocks.results.push({ data: { id: "session-multi-day" }, error: null });
 
-    await createTrackerSleepSession({
+    await createTrackerSleepSession(defaultContext, {
       startTime: new Date("2026-11-23T18:45:00.000Z"),
       endTime: new Date("2026-11-25T19:00:00.000Z"),
     });
@@ -124,7 +153,7 @@ describe("createTrackerSleepSession", () => {
 
   it("rejects an end time that is not after start", async () => {
     await expect(
-      createTrackerSleepSession({
+      createTrackerSleepSession(defaultContext, {
         startTime: new Date("2026-11-23T07:30:00.000Z"),
         endTime: new Date("2026-11-23T07:29:00.000Z"),
       }),
@@ -132,10 +161,27 @@ describe("createTrackerSleepSession", () => {
 
     expect(mocks.from).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { familyId: "", babyId: "baby-1", userId: "user-1" },
+    { familyId: "family-1", babyId: "   ", userId: "user-1" },
+    { familyId: "family-1", babyId: "baby-1", userId: "" },
+  ])("rejects incomplete context before accessing Supabase (%o)", async (ctx) => {
+    await expect(
+      createTrackerSleepSession(ctx, {
+        startTime: new Date("2026-11-23T07:30:00.000Z"),
+        endTime: null,
+      }),
+    ).rejects.toThrow(
+      "Authenticated family, baby, and user context is required.",
+    );
+
+    expect(mocks.from).not.toHaveBeenCalled();
+  });
 });
 
 describe("completeTrackerSleepSession", () => {
-  it("only completes a marked open session and uses a conditional update", async () => {
+  it("only completes a marked open session scoped to verified family and baby using a conditional update", async () => {
     mocks.results.push(
       {
         data: {
@@ -150,6 +196,7 @@ describe("completeTrackerSleepSession", () => {
 
     await expect(
       completeTrackerSleepSession(
+        defaultContext,
         "session-1",
         new Date("2026-11-23T08:30:00.000Z"),
       ),
@@ -161,11 +208,29 @@ describe("completeTrackerSleepSession", () => {
       end_date: "2026-11-23",
       duration_minutes: 60,
     });
-    expect(mocks.eq).toHaveBeenCalledWith("is_tracker_session", true);
+    expect(mocks.eq).toHaveBeenCalledWith("id", "session-1");
     expect(mocks.eq).toHaveBeenCalledWith("family_id", "family-1");
     expect(mocks.eq).toHaveBeenCalledWith("baby_id", "baby-1");
+    expect(mocks.eq).toHaveBeenCalledWith("category", "Sleep");
+    expect(mocks.eq).toHaveBeenCalledWith("is_tracker_session", true);
     expect(mocks.is).toHaveBeenCalledWith("end_time", null);
     expect(mocks.maybeSingle).toHaveBeenCalledTimes(2);
+  });
+
+  it("scopes cross-family and cross-baby completion queries strictly to the caller's verified context", async () => {
+    mocks.results.push({ data: null, error: null });
+
+    await expect(
+      completeTrackerSleepSession(
+        { familyId: "family-b", babyId: "baby-b2", userId: "user-b" },
+        "session-in-family-a",
+        new Date("2026-11-23T08:30:00.000Z"),
+      ),
+    ).resolves.toEqual({ status: "not-found" });
+
+    expect(mocks.eq).toHaveBeenCalledWith("family_id", "family-b");
+    expect(mocks.eq).toHaveBeenCalledWith("baby_id", "baby-b2");
+    expect(mocks.update).not.toHaveBeenCalled();
   });
 
   it("completes an overnight session with the next IST calendar date", async () => {
@@ -183,6 +248,7 @@ describe("completeTrackerSleepSession", () => {
 
     await expect(
       completeTrackerSleepSession(
+        defaultContext,
         "session-overnight",
         new Date("2026-11-23T20:15:00.000Z"),
       ),
@@ -207,6 +273,7 @@ describe("completeTrackerSleepSession", () => {
 
     await expect(
       completeTrackerSleepSession(
+        defaultContext,
         "session-1",
         new Date("2026-11-23T07:29:00.000Z"),
       ),
@@ -220,6 +287,7 @@ describe("completeTrackerSleepSession", () => {
 
     await expect(
       completeTrackerSleepSession(
+        defaultContext,
         "ordinary-event",
         new Date("2026-11-23T08:30:00.000Z"),
       ),
@@ -243,9 +311,24 @@ describe("completeTrackerSleepSession", () => {
 
     await expect(
       completeTrackerSleepSession(
+        defaultContext,
         "session-1",
         new Date("2026-11-23T08:30:00.000Z"),
       ),
     ).resolves.toEqual({ status: "conflict" });
+  });
+
+  it("rejects incomplete context before accessing Supabase", async () => {
+    await expect(
+      completeTrackerSleepSession(
+        { familyId: "", babyId: "baby-1", userId: "user-1" },
+        "session-1",
+        new Date("2026-11-23T08:30:00.000Z"),
+      ),
+    ).rejects.toThrow(
+      "Authenticated family, baby, and user context is required.",
+    );
+
+    expect(mocks.from).not.toHaveBeenCalled();
   });
 });

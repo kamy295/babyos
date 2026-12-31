@@ -1,5 +1,5 @@
-import { supabase } from "../lib/supabase";
-import { resolveEventDate } from "../utils/eventDate";
+import type { AuthenticatedBabyContext } from "../middleware/babyContext.js";
+import { resolveEventDate } from "../utils/eventDate.js";
 
 const BABY_EVENT_COLUMNS = `
   id,
@@ -19,21 +19,30 @@ const BABY_EVENT_COLUMNS = `
   created_at
 `;
 
-export async function getBabyEvents(category?: string) {
-  const familyId = process.env.BABYOS_DEV_FAMILY_ID;
-  const babyId = process.env.BABYOS_DEV_BABY_ID;
-
-  if (!familyId || !babyId) {
-    throw new Error("Development family or baby ID is not configured.");
+function assertAuthenticatedContext(context: AuthenticatedBabyContext) {
+  if (
+    !context.supabase ||
+    !context.familyId ||
+    !context.babyId ||
+    !context.userId
+  ) {
+    throw new Error(
+      "Authenticated family, baby, and user context is required.",
+    );
   }
+}
 
-  let query = supabase
+export async function getBabyEvents(
+  context: AuthenticatedBabyContext,
+  category?: string,
+) {
+  assertAuthenticatedContext(context);
+
+  let query = context.supabase
     .from("baby_events")
-    .select(
-      BABY_EVENT_COLUMNS,
-    )
-    .eq("family_id", familyId)
-    .eq("baby_id", babyId);
+    .select(BABY_EVENT_COLUMNS)
+    .eq("family_id", context.familyId)
+    .eq("baby_id", context.babyId);
 
   if (category && category !== "All") {
     query = query.eq("category", category);
@@ -48,48 +57,19 @@ export async function getBabyEvents(category?: string) {
   return data;
 }
 
-export async function getBabyEventsPage(
-  page: number,
-  pageSize: number,
-  category?: string,
+export async function deleteBabyEvent(
+  context: AuthenticatedBabyContext,
+  eventId: string,
 ) {
-  const familyId = process.env.BABYOS_DEV_FAMILY_ID;
-  const babyId = process.env.BABYOS_DEV_BABY_ID;
+  assertAuthenticatedContext(context);
 
-  if (!familyId || !babyId) {
-    throw new Error("Development family or baby ID is not configured.");
-  }
-
-  const { data, error } = await supabase.rpc("get_baby_events_page", {
-    p_family_id: familyId,
-    p_baby_id: babyId,
-    p_page: page,
-    p_page_size: pageSize,
-    p_category: category && category !== "All" ? category : null,
-  });
-
-  if (error) {
-    throw error;
-  }
-
-  const result = data as { events: unknown[]; totalRecords: number };
-  return { events: result.events, totalRecords: result.totalRecords };
-}
-
-export async function deleteBabyEvent(eventId: string) {
-  const familyId = process.env.BABYOS_DEV_FAMILY_ID;
-  const babyId = process.env.BABYOS_DEV_BABY_ID;
-
-  if (!familyId || !babyId) {
-    throw new Error("Development family or baby ID is not configured.");
-  }
-
-  const { data, error } = await supabase
+  const { data, error } = await context.supabase
     .from("baby_events")
     .delete()
     .eq("id", eventId)
-    .eq("family_id", familyId)
-    .eq("baby_id", babyId)
+    .eq("family_id", context.familyId)
+    .eq("baby_id", context.babyId)
+    .eq("is_tracker_session", false)
     .select("id");
 
   if (error) {
@@ -118,17 +98,13 @@ export type UpdateBabyEventInput = {
 };
 
 export async function updateBabyEvent(
+  context: AuthenticatedBabyContext,
   eventId: string,
   input: UpdateBabyEventInput,
 ) {
-  const familyId = process.env.BABYOS_DEV_FAMILY_ID;
-  const babyId = process.env.BABYOS_DEV_BABY_ID;
+  assertAuthenticatedContext(context);
 
-  if (!familyId || !babyId) {
-    throw new Error("Development family or baby ID is not configured.");
-  }
-
-  const { data, error } = await supabase
+  const { data, error } = await context.supabase
     .from("baby_events")
     .update({
       content: input.content,
@@ -139,13 +115,11 @@ export async function updateBabyEvent(
       quantity: input.quantity,
       unit: input.unit,
       duration_minutes: input.durationMinutes,
-      ...(input.mediaUrl !== undefined
-        ? { media_url: input.mediaUrl }
-        : {}),
+      ...(input.mediaUrl !== undefined ? { media_url: input.mediaUrl } : {}),
     })
     .eq("id", eventId)
-    .eq("family_id", familyId)
-    .eq("baby_id", babyId)
+    .eq("family_id", context.familyId)
+    .eq("baby_id", context.babyId)
     .eq("is_tracker_session", false)
     .select("id")
     .maybeSingle();
@@ -157,20 +131,18 @@ export async function updateBabyEvent(
   return data !== null;
 }
 
-export async function createBabyEvent(input: UpdateBabyEventInput) {
-  const familyId = process.env.BABYOS_DEV_FAMILY_ID;
-  const babyId = process.env.BABYOS_DEV_BABY_ID;
+export async function createBabyEvent(
+  context: AuthenticatedBabyContext,
+  input: UpdateBabyEventInput,
+) {
+  assertAuthenticatedContext(context);
 
-  if (!familyId || !babyId) {
-    throw new Error("Development family or baby ID is not configured.");
-  }
-
-  const { data, error } = await supabase
+  const { data, error } = await context.supabase
     .from("baby_events")
     .insert({
-      family_id: familyId,
-      baby_id: babyId,
-      source_note_id: null,
+      family_id: context.familyId,
+      baby_id: context.babyId,
+      created_by: context.userId,
       content: input.content,
       category: input.category,
       event_date: resolveEventDate(input.eventDate),

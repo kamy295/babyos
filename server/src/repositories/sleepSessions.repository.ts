@@ -1,4 +1,10 @@
-import { supabase } from "../lib/supabase";
+import type { SupabaseClient } from "@supabase/supabase-js";
+
+export type TrackerSleepContext = {
+  familyId: string;
+  babyId: string;
+  userId: string;
+};
 
 type TrackerSleepSessionInput = {
   startTime: Date;
@@ -11,15 +17,24 @@ export type CompleteTrackerSleepSessionResult =
   | { status: "invalid-end-time" }
   | { status: "conflict" };
 
-function getDevelopmentContext() {
-  const familyId = process.env.BABYOS_DEV_FAMILY_ID;
-  const babyId = process.env.BABYOS_DEV_BABY_ID;
-
-  if (!familyId || !babyId) {
-    throw new Error("Development family or baby ID is not configured.");
+function assertTrackerContext(context: TrackerSleepContext) {
+  if (
+    !context.familyId?.trim() ||
+    !context.babyId?.trim() ||
+    !context.userId?.trim()
+  ) {
+    throw new Error(
+      "Authenticated family, baby, and user context is required.",
+    );
   }
+}
 
-  return { familyId, babyId };
+async function getServiceRoleSupabase(): Promise<SupabaseClient> {
+  // Deliberately loaded lazily so importing app.ts or tests does not fail when
+  // SUPABASE_SECRET_KEY is unset. Migration 019 restricts tracker lifecycle
+  // writes to the trusted service-role backend after middleware authorization.
+  const { supabase } = await import("../lib/supabase.js");
+  return supabase;
 }
 
 function formatInIST(value: Date) {
@@ -60,9 +75,11 @@ function getDurationMinutes(startTime: Date, endTime: Date): number | null {
 }
 
 export async function createTrackerSleepSession(
+  context: TrackerSleepContext,
   input: TrackerSleepSessionInput,
 ) {
-  const { familyId, babyId } = getDevelopmentContext();
+  assertTrackerContext(context);
+
   const start = formatInIST(input.startTime);
   const end = input.endTime ? formatInIST(input.endTime) : null;
   const durationMinutes = input.endTime
@@ -73,11 +90,13 @@ export async function createTrackerSleepSession(
     throw new Error("Sleep end time must be after start time.");
   }
 
+  const supabase = await getServiceRoleSupabase();
   const { data, error } = await supabase
     .from("baby_events")
     .insert({
-      family_id: familyId,
-      baby_id: babyId,
+      family_id: context.familyId,
+      baby_id: context.babyId,
+      created_by: context.userId,
       source_note_id: null,
       content: "Sleep session",
       category: "Sleep",
@@ -99,17 +118,19 @@ export async function createTrackerSleepSession(
 }
 
 export async function completeTrackerSleepSession(
+  context: TrackerSleepContext,
   eventId: string,
   endTime: Date,
 ): Promise<CompleteTrackerSleepSessionResult> {
-  const { familyId, babyId } = getDevelopmentContext();
+  assertTrackerContext(context);
 
+  const supabase = await getServiceRoleSupabase();
   const { data: session, error: fetchError } = await supabase
     .from("baby_events")
     .select("id, event_date, start_time")
     .eq("id", eventId)
-    .eq("family_id", familyId)
-    .eq("baby_id", babyId)
+    .eq("family_id", context.familyId)
+    .eq("baby_id", context.babyId)
     .eq("category", "Sleep")
     .eq("is_tracker_session", true)
     .is("end_time", null)
@@ -136,8 +157,8 @@ export async function completeTrackerSleepSession(
       duration_minutes: durationMinutes,
     })
     .eq("id", eventId)
-    .eq("family_id", familyId)
-    .eq("baby_id", babyId)
+    .eq("family_id", context.familyId)
+    .eq("baby_id", context.babyId)
     .eq("category", "Sleep")
     .eq("is_tracker_session", true)
     .is("end_time", null)

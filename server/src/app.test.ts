@@ -60,10 +60,7 @@ describe("Vercel health app", () => {
 
   it.each([
     "health/database",
-    "notes",
     "captures/confirm",
-    "events",
-    "sleep-sessions",
     "tasks",
     "ai/ask",
     "ai/quick-capture",
@@ -79,24 +76,37 @@ describe("Vercel health app", () => {
 
   it.each([
     ["GET", "/api/health/database"],
-    ["GET", "/api/events"],
-    ["POST", "/api/events"],
     ["POST", "/api/ai/quick-capture"],
     ["POST", "/api/captures/confirm"],
     ["GET", "/api/tasks"],
-    ["POST", "/api/sleep-sessions"],
   ])("returns 404 for private route %s %s", async (method, path) => {
     const response = await app.request(path, { method });
 
     expect(response.status).toBe(404);
   });
 
-  it("requires authentication for GET /api/me on the Vercel handler", async () => {
-    const response = await apiHandler.fetch(
-      new Request("https://babyos.example/api/me"),
-    );
+  it.each([
+    ["GET", "/api/me"],
+    ["GET", "/api/notes"],
+    ["POST", "/api/notes"],
+    ["GET", "/api/events"],
+    ["POST", "/api/events"],
+    ["PATCH", "/api/events/00000000-0000-4000-8000-000000000001"],
+    ["DELETE", "/api/events/00000000-0000-4000-8000-000000000001"],
+    ["POST", "/api/sleep-sessions"],
+    [
+      "PATCH",
+      "/api/sleep-sessions/00000000-0000-4000-8000-000000000001/complete",
+    ],
+  ])(
+    "requires authentication for %s %s on the Vercel handler",
+    async (method, path) => {
+      const response = await apiHandler.fetch(
+        new Request(`https://babyos.example${path}`, { method }),
+      );
 
-    expect(response.status).toBe(401);
-    expect(response.headers.get("cache-control")).toBe("no-store");
-  });
+      expect(response.status).toBe(401);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+    },
+  );
 });

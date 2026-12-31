@@ -1,5 +1,5 @@
 import "./App.css";
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   type FamilyNote,
   type FamilyEvent,
@@ -7,12 +7,20 @@ import {
 } from "./types/notes";
 import Timeline from "./features/timeline/Timeline";
 import {
-  buildTimelinePageUrl,
-  createTimelinePageLoader,
-  DEFAULT_TIMELINE_PAGE_SIZE,
-  getAllEventsCount,
+  createUnpaginatedEventsLoader,
+  paginateTimelineEventsClientSide,
   type TimelinePagination,
 } from "./features/timeline/timelineApi";
+import { useAuthenticatedApiContext } from "./features/auth/useAuthenticatedApi";
+import {
+  createFamilyNote,
+  getFamilyNotes,
+  getPendingLegacyNotes,
+  LEGACY_NOTES_STORAGE_KEY,
+  migrateLegacyNotesToBackend,
+  readMigratedLegacyNoteIds,
+  type PersistedFamilyNote,
+} from "./features/notes/notesApi";
 import {
   getTimelineFallbackPage,
   INITIAL_TIMELINE_VIEW_STATE,
@@ -63,10 +71,22 @@ import {
   mapSleepEventsToSessions,
 } from "./features/sleep/sleepUtils";
 
-const STORAGE_KEY = "babyos:family-notes";
+import {
+  createScopeKey,
+  isMatchingScope,
+  shouldApplyScopedResult,
+  shouldShowProductionUnavailableFeatures,
+} from "./lib/scopedState";
+
+const STORAGE_KEY = LEGACY_NOTES_STORAGE_KEY;
 type Theme = "light" | "dark";
 
 const THEME_STORAGE_KEY = "babyos:theme";
+const SHOW_DEV_ONLY_FEATURES = shouldShowProductionUnavailableFeatures();
+const EMPTY_PERSISTED_NOTES: PersistedFamilyNote[] = [];
+const EMPTY_FAMILY_EVENTS: FamilyEvent[] = [];
+const EMPTY_API_EVENTS: ApiEvent[] = [];
+const EMPTY_TASKS: Task[] = [];
 
 type ApiEvent = {
   id: string;
@@ -162,6 +182,13 @@ function loadSavedTheme(): Theme {
 }
 
 function App() {
+  const apiAuth = useAuthenticatedApiContext();
+  const activeScopeKey = createScopeKey(apiAuth.familyId, apiAuth.babyId);
+  const activeScopeKeyRef = useRef(activeScopeKey);
+  useLayoutEffect(() => {
+    activeScopeKeyRef.current = activeScopeKey;
+  }, [activeScopeKey]);
+
   const [theme, setTheme] = useState<Theme>(loadSavedTheme);
   const [noteInput, setNoteInput] = useState("");
   const [draftOriginalNote, setDraftOriginalNote] = useState("");
@@ -169,7 +196,26 @@ function App() {
   const [draftEvents, setDraftEvents] = useState<QuickCaptureDraftEvent[]>([]);
   const [isProcessingCapture, setIsProcessingCapture] = useState(false);
   const [captureError, setCaptureError] = useState("");
-  const [savedNotes] = useState<FamilyNote[]>(loadSavedNotes);
+  const [legacyNotes] = useState<FamilyNote[]>(loadSavedNotes);
+  const [notesState, setNotesState] = useState<{
+    scopeKey: string;
+    notes: PersistedFamilyNote[];
+    status: "loading" | "success" | "error";
+    error: string;
+  } | null>(null);
+  const currentNotesState = isMatchingScope(notesState, activeScopeKey)
+    ? notesState
+    : null;
+  const persistedNotes = currentNotesState?.notes ?? EMPTY_PERSISTED_NOTES;
+  const isLoadingNotes =
+    !currentNotesState || currentNotesState.status === "loading";
+  const notesError =
+    currentNotesState?.status === "error" ? currentNotesState.error : "";
+  const [familyNoteInput, setFamilyNoteInput] = useState("");
+  const [isSavingFamilyNote, setIsSavingFamilyNote] = useState(false);
+  const [isMigratingNotes, setIsMigratingNotes] = useState(false);
+  const [notesMigrationVersion, setNotesMigrationVersion] = useState(0);
+  const notesAbortRef = useRef<AbortController | null>(null);
   const [timelineView, dispatchTimelineView] = useReducer(
     reduceTimelineView,
     INITIAL_TIMELINE_VIEW_STATE,
@@ -181,12 +227,22 @@ function App() {
     refreshVersion: timelineRefreshVersion,
   } = timelineView;
 
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [isLoadingTasks, setIsLoadingTasks] = useState(true);
-  const [areTasksReady, setAreTasksReady] = useState(false);
+  const [tasksState, setTasksState] = useState<{
+    scopeKey: string;
+    tasks: Task[];
+    loading: boolean;
+    ready: boolean;
+    error: string;
+  } | null>(null);
+  const currentTasksState = isMatchingScope(tasksState, activeScopeKey)
+    ? tasksState
+    : null;
+  const tasks = currentTasksState?.tasks ?? EMPTY_TASKS;
+  const isLoadingTasks = !currentTasksState || currentTasksState.loading;
+  const areTasksReady = currentTasksState?.ready ?? false;
+  const tasksError = currentTasksState?.error ?? "";
   const [isSavingTask, setIsSavingTask] = useState(false);
   const taskMutationInProgress = useRef(false);
-  const [tasksError, setTasksError] = useState("");
   const [taskTitle, setTaskTitle] = useState("");
   const [taskDueDate, setTaskDueDate] = useState("");
   const [activeTaskFilter, setActiveTaskFilter] = useState<TaskFilter>("All");
@@ -194,40 +250,100 @@ function App() {
   const [editTaskTitle, setEditTaskTitle] = useState("");
   const [editTaskDueDate, setEditTaskDueDate] = useState("");
 
-  const [events, setEvents] = useState<FamilyEvent[]>([]);
-  const [sleepEventsError, setSleepEventsError] = useState("");
-  const [isLoadingSleepEvents, setIsLoadingSleepEvents] = useState(true);
+  const [sleepEventsState, setSleepEventsState] = useState<{
+    scopeKey: string;
+    events: FamilyEvent[];
+    loaded: boolean;
+    loading: boolean;
+    error: string;
+  } | null>(null);
+  const currentSleepState = isMatchingScope(sleepEventsState, activeScopeKey)
+    ? sleepEventsState
+    : null;
+  const events = currentSleepState?.events ?? EMPTY_FAMILY_EVENTS;
+  const areEventsLoaded = currentSleepState?.loaded ?? false;
+  const isLoadingSleepEvents = !currentSleepState || currentSleepState.loading;
+  const sleepEventsError = currentSleepState?.error ?? "";
   const sleepEventsLoader = useRef(createSleepEventsLoader<ApiEvent>());
-  const [allEventsCount, setAllEventsCount] = useState(0);
-  const [timelineEvents, setTimelineEvents] = useState<FamilyEvent[]>([]);
-  const [timelinePagination, setTimelinePagination] =
-    useState<TimelinePagination>({
-      page: 1,
-      pageSize: DEFAULT_TIMELINE_PAGE_SIZE,
-      totalRecords: 0,
-      totalPages: 0,
-    });
-  const [timelineRequestState, setTimelineRequestState] = useState<{
-    key: string;
+  const sleepEventsAbortRef = useRef<AbortController | null>(null);
+
+  const [timelineState, setTimelineState] = useState<{
+    scopeKey: string;
+    refreshVersion: number;
+    events: ApiEvent[];
     status: "success" | "error";
     message?: string;
   } | null>(null);
-  const timelinePageLoader = useRef(createTimelinePageLoader());
-  const timelineQueryKey = `${activeFilter}:${timelinePage}:${timelinePageSize}:${timelineRefreshVersion}`;
-  const isLoadingTimeline = timelineRequestState?.key !== timelineQueryKey;
+  const unpaginatedEventsLoader = useRef(createUnpaginatedEventsLoader());
+  const isMatchingTimelineScope = isMatchingScope(
+    timelineState,
+    activeScopeKey,
+  );
+  const allTimelineEvents = isMatchingTimelineScope
+    ? timelineState.events
+    : EMPTY_API_EVENTS;
+  const isLoadingTimeline =
+    !isMatchingTimelineScope ||
+    timelineState.refreshVersion !== timelineRefreshVersion;
   const timelineError =
-    timelineRequestState?.key === timelineQueryKey &&
-    timelineRequestState.status === "error"
-      ? (timelineRequestState.message ?? "Unable to load timeline events.")
+    isMatchingTimelineScope &&
+    timelineState.refreshVersion === timelineRefreshVersion &&
+    timelineState.status === "error"
+      ? (timelineState.message ?? "Unable to load timeline events.")
       : "";
+  const allEventsCount = allTimelineEvents.length;
+  const rawTimelinePage = useMemo(
+    () =>
+      paginateTimelineEventsClientSide(
+        allTimelineEvents,
+        timelinePage,
+        timelinePageSize,
+        activeFilter,
+      ),
+    [allTimelineEvents, timelinePage, timelinePageSize, activeFilter],
+  );
+  const fallbackTimelinePage = getTimelineFallbackPage(
+    timelinePage,
+    rawTimelinePage.pagination.totalPages,
+    rawTimelinePage.pagination.totalRecords,
+    rawTimelinePage.events.length,
+  );
+  const effectiveTimelinePage =
+    fallbackTimelinePage !== null
+      ? paginateTimelineEventsClientSide(
+          allTimelineEvents,
+          fallbackTimelinePage,
+          timelinePageSize,
+          activeFilter,
+        )
+      : rawTimelinePage;
+  const timelineEvents = useMemo(
+    () => effectiveTimelinePage.events.map(mapApiEvent),
+    [effectiveTimelinePage.events],
+  );
+  const timelinePagination: TimelinePagination =
+    effectiveTimelinePage.pagination;
 
   const [deletingEventId, setDeletingEventId] = useState<string | null>(null);
-  const [editingEvent, setEditingEvent] = useState<FamilyEvent | null>(null);
+  const [editingEventState, setEditingEventState] = useState<{
+    scopeKey: string;
+    event: FamilyEvent;
+  } | null>(null);
+  const editingEvent = isMatchingScope(editingEventState, activeScopeKey)
+    ? editingEventState.event
+    : null;
+  const setEditingEvent = useCallback(
+    (event: FamilyEvent | null) => {
+      setEditingEventState(
+        event ? { scopeKey: activeScopeKeyRef.current, event } : null,
+      );
+    },
+    [],
+  );
   const [isSavingEvent, setIsSavingEvent] = useState(false);
 
   const [isSleepActionInProgress, setIsSleepActionInProgress] = useState(false);
   const sleepActionInProgress = useRef(false);
-  const [areEventsLoaded, setAreEventsLoaded] = useState(false);
 
   const sleepSessions = mapSleepEventsToSessions(events);
 
@@ -239,8 +355,17 @@ function App() {
   const { notify } = useNotification();
 
   const loadTasks = useCallback(async () => {
-    setIsLoadingTasks(true);
-    setTasksError("");
+    if (!SHOW_DEV_ONLY_FEATURES) return;
+    const requestScopeKey = activeScopeKey;
+    setTasksState((previous) => ({
+      scopeKey: requestScopeKey,
+      tasks: isMatchingScope(previous, requestScopeKey)
+        ? previous.tasks
+        : EMPTY_TASKS,
+      loading: true,
+      ready: false,
+      error: "",
+    }));
     let serverTasks: Task[] = [];
 
     try {
@@ -255,31 +380,44 @@ function App() {
         serverTasks = migration.tasks;
       }
 
-      setTasks(serverTasks);
-      setAreTasksReady(true);
+      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+        return;
+      }
+
+      setTasksState({
+        scopeKey: requestScopeKey,
+        tasks: serverTasks,
+        loading: false,
+        ready: true,
+        error: "",
+      });
     } catch (error) {
+      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+        return;
+      }
+
+      let fallbackTasks = serverTasks;
       try {
-        setTasks(
-          mergeLegacyTasks(
-            serverTasks,
-            readLegacyTasks(localStorage),
-            getLegacyTaskSourceId(localStorage),
-          ),
+        fallbackTasks = mergeLegacyTasks(
+          serverTasks,
+          readLegacyTasks(localStorage),
+          getLegacyTaskSourceId(localStorage),
         );
       } catch {
         // Keep any successfully loaded server tasks and preserve unreadable local data.
-        setTasks(serverTasks);
       }
-      setAreTasksReady(false);
-      setTasksError(
-        error instanceof Error
-          ? error.message
-          : "Unable to load or migrate saved tasks.",
-      );
-    } finally {
-      setIsLoadingTasks(false);
+      setTasksState({
+        scopeKey: requestScopeKey,
+        tasks: fallbackTasks,
+        loading: false,
+        ready: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Unable to load or migrate saved tasks.",
+      });
     }
-  }, []);
+  }, [activeScopeKey]);
 
   const activeSleepSession = sleepSessions.find(
     (session) => session.endTime === null,
@@ -375,10 +513,14 @@ function App() {
   };
 
   const handleDeleteEvent = async (eventId: string) => {
+    const requestScopeKey = activeScopeKey;
     setDeletingEventId(eventId);
 
     try {
-      await deleteEventRequest(eventId);
+      await deleteEventRequest(eventId, apiAuth);
+      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+        return;
+      }
 
       await fetchEvents();
       refreshTimeline();
@@ -389,6 +531,9 @@ function App() {
         message: "Your timeline has been updated.",
       });
     } catch (error) {
+      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+        return;
+      }
       notify({
         type: "error",
         title: "Unable to delete event",
@@ -404,11 +549,15 @@ function App() {
 
   const handleSaveEvent = async (eventId: string, updates: EventUpdates) => {
     if (isSavingEvent) return;
+    const requestScopeKey = activeScopeKey;
 
     setIsSavingEvent(true);
 
     try {
-      await updateEventRequest(eventId, updates);
+      await updateEventRequest(eventId, updates, apiAuth);
+      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+        return;
+      }
 
       await fetchEvents();
       refreshTimeline();
@@ -420,6 +569,9 @@ function App() {
         message: "Your timeline has been updated.",
       });
     } catch (error) {
+      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+        return;
+      }
       notify({
         type: "error",
         title: "Unable to update event",
@@ -433,11 +585,45 @@ function App() {
     }
   };
 
-  const beginTaskMutation = () => {
+  const setTasksError = useCallback(
+    (error: string, expectedScopeKey = activeScopeKeyRef.current) => {
+      if (!shouldApplyScopedResult(expectedScopeKey, activeScopeKeyRef.current)) {
+        return;
+      }
+      setTasksState((previous) =>
+        isMatchingScope(previous, expectedScopeKey)
+          ? { ...previous, error }
+          : {
+              scopeKey: expectedScopeKey,
+              tasks: EMPTY_TASKS,
+              loading: false,
+              ready: false,
+              error,
+            },
+      );
+    },
+    [],
+  );
+
+  const setTasks = useCallback(
+    (updater: (previous: Task[]) => Task[], expectedScopeKey: string) => {
+      if (!shouldApplyScopedResult(expectedScopeKey, activeScopeKeyRef.current)) {
+        return;
+      }
+      setTasksState((previous) =>
+        isMatchingScope(previous, expectedScopeKey)
+          ? { ...previous, tasks: updater(previous.tasks) }
+          : previous,
+      );
+    },
+    [],
+  );
+
+  const beginTaskMutation = (requestScopeKey: string) => {
     if (!areTasksReady || taskMutationInProgress.current) return false;
     taskMutationInProgress.current = true;
     setIsSavingTask(true);
-    setTasksError("");
+    setTasksError("", requestScopeKey);
     return true;
   };
 
@@ -448,16 +634,20 @@ function App() {
 
   const handleAddTask = async () => {
     const trimmedTitle = taskTitle.trim();
+    const requestScopeKey = activeScopeKey;
 
     if (!trimmedTitle) return;
-    if (!beginTaskMutation()) return;
+    if (!beginTaskMutation(requestScopeKey)) return;
 
     try {
       const createdTask = await createPersistedTask({
         title: trimmedTitle,
         dueDate: taskDueDate || null,
       });
-      setTasks((previousTasks) => [createdTask, ...previousTasks]);
+      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+        return;
+      }
+      setTasks((previousTasks) => [createdTask, ...previousTasks], requestScopeKey);
       setTaskTitle("");
       setTaskDueDate("");
       notify({
@@ -466,9 +656,12 @@ function App() {
         message: "Your new task has been added.",
       });
     } catch (error) {
+      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+        return;
+      }
       const message =
         error instanceof Error ? error.message : "Unable to save the task.";
-      setTasksError(message);
+      setTasksError(message, requestScopeKey);
       notify({ type: "error", title: "Unable to save task", message });
     } finally {
       endTaskMutation();
@@ -477,8 +670,9 @@ function App() {
 
   const handleToggleTask = async (id: string) => {
     const task = tasks.find((item) => item.id === id);
+    const requestScopeKey = activeScopeKey;
 
-    if (!task || !beginTaskMutation()) return;
+    if (!task || !beginTaskMutation(requestScopeKey)) return;
 
     const isCompleting = !task.completed;
 
@@ -486,8 +680,13 @@ function App() {
       const updatedTask = await updatePersistedTask(id, {
         completed: isCompleting,
       });
-      setTasks((previousTasks) =>
-        previousTasks.map((item) => (item.id === id ? updatedTask : item)),
+      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+        return;
+      }
+      setTasks(
+        (previousTasks) =>
+          previousTasks.map((item) => (item.id === id ? updatedTask : item)),
+        requestScopeKey,
       );
       notify({
         type: "success",
@@ -497,9 +696,12 @@ function App() {
           : `"${task.title}" has been moved back to pending.`,
       });
     } catch (error) {
+      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+        return;
+      }
       const message =
         error instanceof Error ? error.message : "Unable to update the task.";
-      setTasksError(message);
+      setTasksError(message, requestScopeKey);
       notify({ type: "error", title: "Unable to update task", message });
     } finally {
       endTaskMutation();
@@ -513,18 +715,25 @@ function App() {
   };
 
   const handleSaveTaskEdit = async () => {
+    const requestScopeKey = activeScopeKey;
     if (!editTaskTitle.trim() || editingTaskId === null) return;
-    if (!beginTaskMutation()) return;
+    if (!beginTaskMutation(requestScopeKey)) return;
 
     try {
-      const updatedTask = await updatePersistedTask(editingTaskId, {
+      const targetTaskId = editingTaskId;
+      const updatedTask = await updatePersistedTask(targetTaskId, {
         title: editTaskTitle.trim(),
         dueDate: editTaskDueDate || null,
       });
-      setTasks((previousTasks) =>
-        previousTasks.map((task) =>
-          task.id === editingTaskId ? updatedTask : task,
-        ),
+      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+        return;
+      }
+      setTasks(
+        (previousTasks) =>
+          previousTasks.map((task) =>
+            task.id === targetTaskId ? updatedTask : task,
+          ),
+        requestScopeKey,
       );
       setEditingTaskId(null);
       setEditTaskTitle("");
@@ -535,9 +744,12 @@ function App() {
         message: "Your task details have been saved.",
       });
     } catch (error) {
+      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+        return;
+      }
       const message =
         error instanceof Error ? error.message : "Unable to update the task.";
-      setTasksError(message);
+      setTasksError(message, requestScopeKey);
       notify({ type: "error", title: "Unable to update task", message });
     } finally {
       endTaskMutation();
@@ -546,12 +758,19 @@ function App() {
 
   const handleDeleteTask = async (id: string) => {
     const task = tasks.find((item) => item.id === id);
+    const requestScopeKey = activeScopeKey;
 
-    if (!task || !beginTaskMutation()) return;
+    if (!task || !beginTaskMutation(requestScopeKey)) return;
 
     try {
       await deletePersistedTask(id);
-      setTasks((previousTasks) => previousTasks.filter((item) => item.id !== id));
+      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+        return;
+      }
+      setTasks(
+        (previousTasks) => previousTasks.filter((item) => item.id !== id),
+        requestScopeKey,
+      );
       if (editingTaskId === id) setEditingTaskId(null);
       notify({
         type: "success",
@@ -559,9 +778,12 @@ function App() {
         message: `"${task.title}" has been removed.`,
       });
     } catch (error) {
+      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+        return;
+      }
       const message =
         error instanceof Error ? error.message : "Unable to delete the task.";
-      setTasksError(message);
+      setTasksError(message, requestScopeKey);
       notify({ type: "error", title: "Unable to delete task", message });
     } finally {
       endTaskMutation();
@@ -572,12 +794,16 @@ function App() {
 
   const handleStartSleep = async () => {
     if (sleepActionInProgress.current || activeSleepSession) return;
+    const requestScopeKey = activeScopeKey;
 
     sleepActionInProgress.current = true;
     setIsSleepActionInProgress(true);
 
     try {
-      await createSleepEvent(new Date().toISOString());
+      await createSleepEvent(apiAuth, new Date().toISOString());
+      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+        return;
+      }
       await fetchEvents();
       refreshTimeline();
 
@@ -587,6 +813,9 @@ function App() {
         message: "Your baby's sleep session has started.",
       });
     } catch (error) {
+      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+        return;
+      }
       notify({
         type: "error",
         title: "Unable to start sleep tracking",
@@ -603,12 +832,20 @@ function App() {
 
   const handleEndSleep = async () => {
     if (sleepActionInProgress.current || !activeSleepSession) return;
+    const requestScopeKey = activeScopeKey;
 
     sleepActionInProgress.current = true;
     setIsSleepActionInProgress(true);
 
     try {
-      await completeSleepEvent(activeSleepSession, new Date().toISOString());
+      await completeSleepEvent(
+        apiAuth,
+        activeSleepSession,
+        new Date().toISOString(),
+      );
+      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+        return;
+      }
 
       await fetchEvents();
       refreshTimeline();
@@ -619,6 +856,9 @@ function App() {
         message: "Your baby's sleep session has been saved.",
       });
     } catch (error) {
+      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+        return;
+      }
       notify({
         type: "error",
         title: "Unable to end sleep session",
@@ -638,12 +878,16 @@ function App() {
     endTime: string,
   ): Promise<boolean> => {
     if (sleepActionInProgress.current) return false;
+    const requestScopeKey = activeScopeKey;
 
     sleepActionInProgress.current = true;
     setIsSleepActionInProgress(true);
 
     try {
-      await createSleepEvent(startTime, endTime);
+      await createSleepEvent(apiAuth, startTime, endTime);
+      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+        return false;
+      }
       await fetchEvents();
       refreshTimeline();
 
@@ -655,6 +899,9 @@ function App() {
 
       return true;
     } catch (error) {
+      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+        return false;
+      }
       notify({
         type: "error",
         title: "Unable to save past sleep",
@@ -671,15 +918,227 @@ function App() {
     }
   };
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(savedNotes));
-    } catch (error) {
-      console.error("Failed to save notes:", error);
-    }
-  }, [savedNotes]);
+  const fetchNotes = useCallback(
+    async (options?: { signal?: AbortSignal }) => {
+      const requestScopeKey = activeScopeKey;
+      notesAbortRef.current?.abort();
+      const controller = new AbortController();
+      notesAbortRef.current = controller;
+      const signal = options?.signal ?? controller.signal;
+
+      setNotesState((previous) => ({
+        scopeKey: requestScopeKey,
+        notes: isMatchingScope(previous, requestScopeKey)
+          ? previous.notes
+          : EMPTY_PERSISTED_NOTES,
+        status: "loading",
+        error: "",
+      }));
+
+      try {
+        const notes = await getFamilyNotes(apiAuth, { signal });
+        if (
+          !shouldApplyScopedResult(
+            requestScopeKey,
+            activeScopeKeyRef.current,
+            signal.aborted,
+          )
+        ) {
+          return;
+        }
+        setNotesState({
+          scopeKey: requestScopeKey,
+          notes,
+          status: "success",
+          error: "",
+        });
+      } catch (error) {
+        if (
+          !shouldApplyScopedResult(
+            requestScopeKey,
+            activeScopeKeyRef.current,
+            signal.aborted,
+          )
+        ) {
+          return;
+        }
+        setNotesState({
+          scopeKey: requestScopeKey,
+          notes: EMPTY_PERSISTED_NOTES,
+          status: "error",
+          error:
+            error instanceof Error
+              ? error.message
+              : "Unable to fetch family notes.",
+        });
+      }
+    },
+    [activeScopeKey, apiAuth],
+  );
 
   useEffect(() => {
+    const requestScopeKey = activeScopeKey;
+    const controller = new AbortController();
+
+    void getFamilyNotes(apiAuth, { signal: controller.signal })
+      .then((notes) => {
+        if (
+          !shouldApplyScopedResult(
+            requestScopeKey,
+            activeScopeKeyRef.current,
+            controller.signal.aborted,
+          )
+        ) {
+          return;
+        }
+        setNotesState({
+          scopeKey: requestScopeKey,
+          notes,
+          status: "success",
+          error: "",
+        });
+      })
+      .catch((error: unknown) => {
+        if (
+          !shouldApplyScopedResult(
+            requestScopeKey,
+            activeScopeKeyRef.current,
+            controller.signal.aborted,
+          )
+        ) {
+          return;
+        }
+        setNotesState({
+          scopeKey: requestScopeKey,
+          notes: EMPTY_PERSISTED_NOTES,
+          status: "error",
+          error:
+            error instanceof Error
+              ? error.message
+              : "Unable to fetch family notes.",
+        });
+      });
+
+    return () => controller.abort();
+  }, [activeScopeKey, apiAuth]);
+
+  const migratedLegacyNoteIds =
+    apiAuth.familyId && apiAuth.babyId && notesMigrationVersion >= 0
+      ? readMigratedLegacyNoteIds(localStorage, apiAuth.familyId, apiAuth.babyId)
+      : [];
+  const pendingLegacyNotes = getPendingLegacyNotes(
+    legacyNotes,
+    persistedNotes,
+    migratedLegacyNoteIds,
+  );
+
+  const handleSaveFamilyNote = async (
+    event: React.FormEvent<HTMLFormElement>,
+  ) => {
+    event.preventDefault();
+    const trimmed = familyNoteInput.trim();
+    if (!trimmed || isSavingFamilyNote) return;
+
+    const requestScopeKey = activeScopeKey;
+    setIsSavingFamilyNote(true);
+
+    try {
+      const created = await createFamilyNote(apiAuth, trimmed);
+      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+        return;
+      }
+      setNotesState((previous) => ({
+        scopeKey: requestScopeKey,
+        notes: isMatchingScope(previous, requestScopeKey)
+          ? [created, ...previous.notes]
+          : [created],
+        status: "success",
+        error: "",
+      }));
+      setFamilyNoteInput("");
+      notify({
+        type: "success",
+        title: "Note saved",
+        message: "Your family note has been saved.",
+      });
+    } catch (error) {
+      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+        return;
+      }
+      setNotesState((previous) => ({
+        scopeKey: requestScopeKey,
+        notes: isMatchingScope(previous, requestScopeKey)
+          ? previous.notes
+          : EMPTY_PERSISTED_NOTES,
+        status: "error",
+        error:
+          error instanceof Error ? error.message : "Unable to save your note.",
+      }));
+    } finally {
+      setIsSavingFamilyNote(false);
+    }
+  };
+
+  const handleImportLegacyNotes = async () => {
+    if (isMigratingNotes || pendingLegacyNotes.length === 0) return;
+
+    const requestScopeKey = activeScopeKey;
+    setIsMigratingNotes(true);
+
+    try {
+      const result = await migrateLegacyNotesToBackend(
+        apiAuth,
+        legacyNotes,
+        persistedNotes,
+        localStorage,
+      );
+      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+        return;
+      }
+      setNotesMigrationVersion((version) => version + 1);
+
+      if (result.failedCount > 0) {
+        setNotesState({
+          scopeKey: requestScopeKey,
+          notes: result.notes,
+          status: "error",
+          error: `Imported ${result.migratedCount} local note(s); stopped on an error. Your original local notes are preserved so you can retry.`,
+        });
+      } else {
+        setNotesState({
+          scopeKey: requestScopeKey,
+          notes: result.notes,
+          status: "success",
+          error: "",
+        });
+        notify({
+          type: "success",
+          title: "Local notes imported",
+          message: `Imported ${result.migratedCount} note(s). Original local notes were preserved.`,
+        });
+      }
+    } catch (error) {
+      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+        return;
+      }
+      setNotesState((previous) => ({
+        scopeKey: requestScopeKey,
+        notes: isMatchingScope(previous, requestScopeKey)
+          ? previous.notes
+          : EMPTY_PERSISTED_NOTES,
+        status: "error",
+        error:
+          error instanceof Error
+            ? error.message
+            : "Unable to import local notes. Your original local notes are preserved.",
+      }));
+    } finally {
+      setIsMigratingNotes(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!SHOW_DEV_ONLY_FEATURES) return;
     const timer = window.setTimeout(() => void loadTasks(), 0);
     return () => window.clearTimeout(timer);
   }, [loadTasks]);
@@ -696,103 +1155,163 @@ function App() {
 
   const fetchEvents = useCallback(
     async (options?: { signal?: AbortSignal }) => {
-      const { signal } = options ?? {};
-      let isCurrentRequest = true;
-      setIsLoadingSleepEvents(true);
-      setSleepEventsError("");
+      const requestScopeKey = activeScopeKey;
+      sleepEventsAbortRef.current?.abort();
+      const controller = new AbortController();
+      sleepEventsAbortRef.current = controller;
+      const signal = options?.signal ?? controller.signal;
+
+      setSleepEventsState((previous) => ({
+        scopeKey: requestScopeKey,
+        events: isMatchingScope(previous, requestScopeKey)
+          ? previous.events
+          : EMPTY_FAMILY_EVENTS,
+        loaded: isMatchingScope(previous, requestScopeKey)
+          ? previous.loaded
+          : false,
+        loading: true,
+        error: "",
+      }));
 
       try {
-        const result = await sleepEventsLoader.current(signal);
-        if (result.status === "stale") {
-          isCurrentRequest = false;
+        const result = await sleepEventsLoader.current(apiAuth, signal);
+        if (
+          result.status === "stale" ||
+          !shouldApplyScopedResult(
+            requestScopeKey,
+            activeScopeKeyRef.current,
+            signal.aborted,
+          )
+        ) {
           return;
         }
 
-        setEvents(result.events.map(mapApiEvent));
-        setAreEventsLoaded(true);
+        setSleepEventsState({
+          scopeKey: requestScopeKey,
+          events: result.events.map(mapApiEvent),
+          loaded: true,
+          loading: false,
+          error: "",
+        });
       } catch (error) {
-        if (signal?.aborted) {
-          isCurrentRequest = false;
+        if (
+          !shouldApplyScopedResult(
+            requestScopeKey,
+            activeScopeKeyRef.current,
+            signal.aborted,
+          )
+        ) {
           return;
         }
-        setSleepEventsError(
-          error instanceof Error
-            ? error.message
-            : "Something went wrong while loading sleep events.",
-        );
-      } finally {
-        if (!signal?.aborted && isCurrentRequest) {
-          setIsLoadingSleepEvents(false);
-        }
+        setSleepEventsState((previous) => ({
+          scopeKey: requestScopeKey,
+          events: isMatchingScope(previous, requestScopeKey)
+            ? previous.events
+            : EMPTY_FAMILY_EVENTS,
+          loaded: isMatchingScope(previous, requestScopeKey)
+            ? previous.loaded
+            : false,
+          loading: false,
+          error:
+            error instanceof Error
+              ? error.message
+              : "Something went wrong while loading sleep events.",
+        }));
       }
     },
-    [],
+    [activeScopeKey, apiAuth],
   );
 
   useEffect(() => {
+    const requestScopeKey = activeScopeKey;
     const controller = new AbortController();
+    const loadSleepEvents = sleepEventsLoader.current;
 
-    void fetchEvents({
-      signal: controller.signal,
-    });
-
-    return () => controller.abort();
-  }, [fetchEvents]);
-
-  useEffect(() => {
-    if (activeFilter === "All") return;
-
-    const controller = new AbortController();
-    void getAllEventsCount(fetch, controller.signal)
-      .then(setAllEventsCount)
-      .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
-        console.error("Failed to load total event count:", error);
-      });
-
-    return () => controller.abort();
-  }, [activeFilter, timelineRefreshVersion]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    const url = buildTimelinePageUrl(
-      timelinePage,
-      timelinePageSize,
-      activeFilter,
-    );
-
-    const loadTimelinePage = timelinePageLoader.current;
-    void loadTimelinePage<ApiEvent>(url, controller.signal)
+    void loadSleepEvents(apiAuth, controller.signal)
       .then((result) => {
-        if (result.status === "stale") return;
-
-        const { pagination } = result.data;
-        if (activeFilter === "All") {
-          setAllEventsCount(pagination.totalRecords);
-        }
-        const validPage = getTimelineFallbackPage(
-          timelinePage,
-          pagination.totalPages,
-          pagination.totalRecords,
-          result.data.events.length,
-        );
-        if (validPage !== null) {
-          setTimelinePagination({ ...pagination, page: validPage });
-          dispatchTimelineView({
-            type: "page-clamped",
-            page: validPage,
-          });
+        if (
+          result.status === "stale" ||
+          !shouldApplyScopedResult(
+            requestScopeKey,
+            activeScopeKeyRef.current,
+            controller.signal.aborted,
+          )
+        ) {
           return;
         }
 
-        setTimelineEvents(result.data.events.map(mapApiEvent));
-        setTimelinePagination(pagination);
-        setTimelineRequestState({ key: timelineQueryKey, status: "success" });
+        setSleepEventsState({
+          scopeKey: requestScopeKey,
+          events: result.events.map(mapApiEvent),
+          loaded: true,
+          loading: false,
+          error: "",
+        });
       })
       .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
-        setTimelineRequestState({
-          key: timelineQueryKey,
+        if (
+          !shouldApplyScopedResult(
+            requestScopeKey,
+            activeScopeKeyRef.current,
+            controller.signal.aborted,
+          )
+        ) {
+          return;
+        }
+        setSleepEventsState({
+          scopeKey: requestScopeKey,
+          events: EMPTY_FAMILY_EVENTS,
+          loaded: false,
+          loading: false,
+          error:
+            error instanceof Error
+              ? error.message
+              : "Something went wrong while loading sleep events.",
+        });
+      });
+
+    return () => controller.abort();
+  }, [activeScopeKey, apiAuth]);
+
+  useEffect(() => {
+    const requestScopeKey = activeScopeKey;
+    const controller = new AbortController();
+    const loadAllEvents = unpaginatedEventsLoader.current;
+
+    void loadAllEvents<ApiEvent>(apiAuth, controller.signal)
+      .then((result) => {
+        if (
+          result.status === "stale" ||
+          !shouldApplyScopedResult(
+            requestScopeKey,
+            activeScopeKeyRef.current,
+            controller.signal.aborted,
+          )
+        ) {
+          return;
+        }
+
+        setTimelineState({
+          scopeKey: requestScopeKey,
+          refreshVersion: timelineRefreshVersion,
+          events: result.events,
+          status: "success",
+        });
+      })
+      .catch((error: unknown) => {
+        if (
+          !shouldApplyScopedResult(
+            requestScopeKey,
+            activeScopeKeyRef.current,
+            controller.signal.aborted,
+          )
+        ) {
+          return;
+        }
+        setTimelineState({
+          scopeKey: requestScopeKey,
+          refreshVersion: timelineRefreshVersion,
+          events: EMPTY_API_EVENTS,
           status: "error",
           message:
             error instanceof Error
@@ -802,13 +1321,7 @@ function App() {
       });
 
     return () => controller.abort();
-  }, [
-    activeFilter,
-    timelinePage,
-    timelinePageSize,
-    timelineRefreshVersion,
-    timelineQueryKey,
-  ]);
+  }, [activeScopeKey, apiAuth, timelineRefreshVersion]);
 
   return (
     <main className="app">
@@ -844,10 +1357,11 @@ function App() {
 
       <nav className="app-nav" aria-label="Dashboard navigation">
         <a href="#overview">Overview</a>
-        <a href="#quick-capture">Quick Capture</a>
+        {SHOW_DEV_ONLY_FEATURES && <a href="#quick-capture">Quick Capture</a>}
         <a href="#sleep-tracker">Sleep</a>
-        <a href="#ask-babyos">Ask BabyOS</a>
-        <a href="#tasks">Tasks</a>
+        {SHOW_DEV_ONLY_FEATURES && <a href="#ask-babyos">Ask BabyOS</a>}
+        <a href="#notes">Notes</a>
+        {SHOW_DEV_ONLY_FEATURES && <a href="#tasks">Tasks</a>}
         <a href="#timeline">Timeline</a>
       </nav>
 
@@ -881,11 +1395,13 @@ function App() {
               {activeSleepSession ? "Currently sleeping" : "Total sleep today"}
             </span>
           </article>
-          <article className="overview-card">
-            <span className="card-icon">✓</span>
-            <p>Tasks</p>
-            <h3>{pendingTasksCount} pending</h3>
-          </article>
+          {SHOW_DEV_ONLY_FEATURES && (
+            <article className="overview-card">
+              <span className="card-icon">✓</span>
+              <p>Tasks</p>
+              <h3>{pendingTasksCount} pending</h3>
+            </article>
+          )}
 
           <article className="overview-card">
             <span className="card-icon">📅</span>
@@ -895,20 +1411,22 @@ function App() {
         </div>
       </section>
 
-      <div id="quick-capture" className="nav-section">
-        <QuickCapture
-          noteInput={noteInput}
-          draftEvents={draftEvents}
-          isProcessingCapture={isProcessingCapture}
-          captureError={captureError}
-          onNoteInputChange={setNoteInput}
-          onAddNote={handleAddNote}
-          onConfirmNote={handleConfirmNote}
-          onDiscardDraft={handleDiscardDraft}
-          onUpdateDraftEvent={handleUpdateDraftEvent}
-          isSavingCapture={isSavingCapture}
-        />
-      </div>
+      {SHOW_DEV_ONLY_FEATURES && (
+        <div id="quick-capture" className="nav-section">
+          <QuickCapture
+            noteInput={noteInput}
+            draftEvents={draftEvents}
+            isProcessingCapture={isProcessingCapture}
+            captureError={captureError}
+            onNoteInputChange={setNoteInput}
+            onAddNote={handleAddNote}
+            onConfirmNote={handleConfirmNote}
+            onDiscardDraft={handleDiscardDraft}
+            onUpdateDraftEvent={handleUpdateDraftEvent}
+            isSavingCapture={isSavingCapture}
+          />
+        </div>
+      )}
 
       <div id="sleep-tracker" className="nav-section">
         <SleepTracker
@@ -924,46 +1442,119 @@ function App() {
         />
       </div>
 
-      <div id="ask-babyos" className="nav-section">
-        <AskBabyOS tasks={tasks} />
-      </div>
+      {SHOW_DEV_ONLY_FEATURES && (
+        <div id="ask-babyos" className="nav-section">
+          <AskBabyOS tasks={tasks} />
+        </div>
+      )}
 
-      <div id="tasks" className="nav-section">
-        <TaskManager
-          tasks={tasks}
-          isLoading={isLoadingTasks}
-          isSaving={isSavingTask}
-          canManageTasks={areTasksReady}
-          error={tasksError}
-          onRetry={loadTasks}
-          taskTitle={taskTitle}
-          taskDueDate={taskDueDate}
-          activeFilter={activeTaskFilter}
-          onTaskTitleChange={setTaskTitle}
-          onTaskDueDateChange={setTaskDueDate}
-          onAddTask={handleAddTask}
-          onFilterChange={setActiveTaskFilter}
-          onToggleComplete={handleToggleTask}
-          editingTaskId={editingTaskId}
-          editTaskTitle={editTaskTitle}
-          editTaskDueDate={editTaskDueDate}
-          onEditRequest={handleEditTask}
-          onEditTitleChange={setEditTaskTitle}
-          onEditDueDateChange={setEditTaskDueDate}
-          onSaveEdit={handleSaveTaskEdit}
-          onCancelEdit={() => setEditingTaskId(null)}
-          onDelete={handleDeleteTask}
-        />
-      </div>
+      <section id="notes" className="nav-section" aria-labelledby="family-notes-heading">
+        <div className="section-heading">
+          <div>
+            <h2 id="family-notes-heading">Family Notes</h2>
+            <p>Saved notes for your selected baby.</p>
+          </div>
+        </div>
+
+        {pendingLegacyNotes.length > 0 && (
+          <div role="status">
+            <p>
+              {pendingLegacyNotes.length} saved local note(s) can be imported to
+              your account. Original local notes will be preserved.
+            </p>
+            <button
+              type="button"
+              className="action-button"
+              onClick={() => void handleImportLegacyNotes()}
+              disabled={isMigratingNotes}
+            >
+              {isMigratingNotes ? "Importing..." : "Import local notes"}
+            </button>
+          </div>
+        )}
+
+        <form onSubmit={(event) => void handleSaveFamilyNote(event)}>
+          <label htmlFor="family-note-input">Add a family note</label>
+          <textarea
+            id="family-note-input"
+            value={familyNoteInput}
+            onChange={(event) => setFamilyNoteInput(event.target.value)}
+            maxLength={2000}
+            disabled={isSavingFamilyNote}
+          />
+          <button
+            type="submit"
+            className="action-button"
+            disabled={!familyNoteInput.trim() || isSavingFamilyNote}
+          >
+            {isSavingFamilyNote ? "Saving..." : "Save note"}
+          </button>
+        </form>
+
+        {notesError && (
+          <div role="alert">
+            <p>{notesError}</p>
+            <button
+              type="button"
+              className="action-button"
+              onClick={() => void fetchNotes()}
+              disabled={isLoadingNotes}
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {isLoadingNotes ? (
+          <p role="status">Loading notes...</p>
+        ) : persistedNotes.length === 0 ? (
+          <p>No family notes saved yet.</p>
+        ) : (
+          <ul>
+            {persistedNotes.map((note) => (
+              <li key={note.id}>
+                <p>{note.content}</p>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {SHOW_DEV_ONLY_FEATURES && (
+        <div id="tasks" className="nav-section">
+          <TaskManager
+            tasks={tasks}
+            isLoading={isLoadingTasks}
+            isSaving={isSavingTask}
+            canManageTasks={areTasksReady}
+            error={tasksError}
+            onRetry={loadTasks}
+            taskTitle={taskTitle}
+            taskDueDate={taskDueDate}
+            activeFilter={activeTaskFilter}
+            onTaskTitleChange={setTaskTitle}
+            onTaskDueDateChange={setTaskDueDate}
+            onAddTask={handleAddTask}
+            onFilterChange={setActiveTaskFilter}
+            onToggleComplete={handleToggleTask}
+            editingTaskId={editingTaskId}
+            editTaskTitle={editTaskTitle}
+            editTaskDueDate={editTaskDueDate}
+            onEditRequest={handleEditTask}
+            onEditTitleChange={setEditTaskTitle}
+            onEditDueDateChange={setEditTaskDueDate}
+            onSaveEdit={handleSaveTaskEdit}
+            onCancelEdit={() => setEditingTaskId(null)}
+            onDelete={handleDeleteTask}
+          />
+        </div>
+      )}
 
       <div id="timeline" className="nav-section">
         <Timeline
           events={timelineEvents}
           activeFilter={activeFilter}
           onFilterChange={(category) => {
-            if (category !== activeFilter) {
-              setTimelinePagination((current) => ({ ...current, page: 1 }));
-            }
             dispatchTimelineView({ type: "category-changed", category });
           }}
           pagination={timelinePagination}
@@ -972,15 +1563,9 @@ function App() {
           error={timelineError}
           onPageChange={(page) => {
             dispatchTimelineView({ type: "page-changed", page });
-            setTimelinePagination((current) => ({ ...current, page }));
           }}
           onPageSizeChange={(pageSize) => {
             dispatchTimelineView({ type: "page-size-changed", pageSize });
-            setTimelinePagination((current) => ({
-              ...current,
-              page: 1,
-              pageSize,
-            }));
           }}
           onRetry={refreshTimeline}
           onDeleteEvent={handleDeleteEvent}

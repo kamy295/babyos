@@ -6,6 +6,9 @@ import {
   type UserClientFactory,
 } from "./middleware/auth.js";
 import { resolveFamilyContext } from "./middleware/familyContext.js";
+import { createEventsRoutes } from "./routes/events.js";
+import { createNotesRoutes } from "./routes/notes.js";
+import { createSleepSessionsRoutes } from "./routes/sleepSessions.js";
 
 export function createHealthApp(options?: {
   corsOrigin?: string;
@@ -19,7 +22,12 @@ export function createHealthApp(options?: {
       cors({
         origin: options.corsOrigin,
         allowMethods: ["GET", "POST", "DELETE", "PATCH", "OPTIONS"],
-        allowHeaders: ["Content-Type", "Authorization", "X-Family-Id"],
+        allowHeaders: [
+          "Content-Type",
+          "Authorization",
+          "X-Family-Id",
+          "X-Baby-Id",
+        ],
       }),
     );
   }
@@ -66,6 +74,18 @@ export function createHealthApp(options?: {
   });
 
   app.route("/api/me", meApp);
+  app.route(
+    "/api/notes",
+    createNotesRoutes({ createUserClient: options?.createUserClient }),
+  );
+  app.route(
+    "/api/events",
+    createEventsRoutes({ createUserClient: options?.createUserClient }),
+  );
+  app.route(
+    "/api/sleep-sessions",
+    createSleepSessionsRoutes({ createUserClient: options?.createUserClient }),
+  );
 
   return app;
 }

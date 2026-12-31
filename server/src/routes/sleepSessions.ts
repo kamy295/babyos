@@ -1,11 +1,20 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import {
+  createAuthMiddleware,
+  type UserClientFactory,
+} from "../middleware/auth.js";
+import {
+  getAuthenticatedBabyContext,
+  requireBabyContext,
+  type BabyContextEnv,
+} from "../middleware/babyContext.js";
+import { requireFamilyContext } from "../middleware/familyContext.js";
+import {
   completeTrackerSleepSession,
   createTrackerSleepSession,
-} from "../repositories/sleepSessions.repository";
+} from "../repositories/sleepSessions.repository.js";
 
-const sleepSessions = new Hono();
 const CLOCK_SKEW_TOLERANCE_MS = 2 * 60 * 1000;
 const ALLOWED_DATABASE_ERROR_CODES = new Set([
   "08000",
@@ -72,7 +81,8 @@ const createSleepSessionSchema = z
 
     if (
       session.endTime !== null &&
-      new Date(session.endTime).getTime() <= new Date(session.startTime).getTime()
+      new Date(session.endTime).getTime() <=
+        new Date(session.startTime).getTime()
     ) {
       context.addIssue({
         code: "custom",
@@ -120,77 +130,115 @@ function isActiveSleepConflict(error: unknown): boolean {
   return (
     code === "23505" &&
     typeof message === "string" &&
-    ACTIVE_SLEEP_INDEX_NAMES.some((indexName) =>
-      message.includes(indexName),
-    )
+    ACTIVE_SLEEP_INDEX_NAMES.some((indexName) => message.includes(indexName))
   );
 }
 
-sleepSessions.post("/", async (c) => {
-  const body = await c.req.json().catch(() => null);
-  const input = createSleepSessionSchema.safeParse(body);
+export function createSleepSessionsRoutes(options?: {
+  createUserClient?: UserClientFactory;
+}) {
+  const sleepSessions = new Hono<BabyContextEnv>();
+  const authMiddleware = createAuthMiddleware({
+    createUserClient: options?.createUserClient,
+  });
 
-  if (!input.success) {
-    return c.json({ error: "Please provide valid sleep session times." }, 400);
-  }
+  sleepSessions.use(
+    "*",
+    authMiddleware,
+    requireFamilyContext,
+    requireBabyContext,
+  );
 
-  try {
-    const event = await createTrackerSleepSession({
-      startTime: new Date(input.data.startTime),
-      endTime: input.data.endTime ? new Date(input.data.endTime) : null,
-    });
+  sleepSessions.post("/", async (c) => {
+    const body = await c.req.json().catch(() => null);
+    const input = createSleepSessionSchema.safeParse(body);
 
-    return c.json({ event }, 201);
-  } catch (error) {
-    if (isActiveSleepConflict(error)) {
-      return c.json({ error: "An active sleep session already exists." }, 409);
-    }
-
-    logDatabaseFailure("create", error);
-    return c.json({ error: "Unable to create sleep session." }, 500);
-  }
-});
-
-sleepSessions.patch("/:id/complete", async (c) => {
-  const id = z.string().uuid().safeParse(c.req.param("id"));
-
-  if (!id.success) {
-    return c.json({ error: "Invalid sleep session ID." }, 400);
-  }
-
-  const body = await c.req.json().catch(() => null);
-  const input = completeSleepSessionSchema.safeParse(body);
-
-  if (!input.success) {
-    return c.json({ error: "Please provide a valid sleep end time." }, 400);
-  }
-
-  try {
-    const result = await completeTrackerSleepSession(
-      id.data,
-      new Date(input.data.endTime),
-    );
-
-    if (result.status === "not-found") {
-      return c.json({ error: "Active tracker sleep session not found." }, 404);
-    }
-
-    if (result.status === "invalid-end-time") {
+    if (!input.success) {
       return c.json(
-        { error: "Sleep end time must be after start time." },
+        { error: "Please provide valid sleep session times." },
         400,
       );
     }
 
-    if (result.status === "conflict") {
-      return c.json({ error: "Sleep session has already been completed." }, 409);
+    const { familyId, babyId, userId } = getAuthenticatedBabyContext(c);
+
+    try {
+      const event = await createTrackerSleepSession(
+        { familyId, babyId, userId },
+        {
+          startTime: new Date(input.data.startTime),
+          endTime: input.data.endTime ? new Date(input.data.endTime) : null,
+        },
+      );
+
+      return c.json({ event }, 201);
+    } catch (error) {
+      if (isActiveSleepConflict(error)) {
+        return c.json(
+          { error: "An active sleep session already exists." },
+          409,
+        );
+      }
+
+      logDatabaseFailure("create", error);
+      return c.json({ error: "Unable to create sleep session." }, 500);
+    }
+  });
+
+  sleepSessions.patch("/:id/complete", async (c) => {
+    const id = z.string().uuid().safeParse(c.req.param("id"));
+
+    if (!id.success) {
+      return c.json({ error: "Invalid sleep session ID." }, 400);
     }
 
-    return c.json({ message: "Sleep session completed successfully." });
-  } catch (error) {
-    logDatabaseFailure("complete", error);
-    return c.json({ error: "Unable to complete sleep session." }, 500);
-  }
-});
+    const body = await c.req.json().catch(() => null);
+    const input = completeSleepSessionSchema.safeParse(body);
+
+    if (!input.success) {
+      return c.json({ error: "Please provide a valid sleep end time." }, 400);
+    }
+
+    const { familyId, babyId, userId } = getAuthenticatedBabyContext(c);
+
+    try {
+      const result = await completeTrackerSleepSession(
+        { familyId, babyId, userId },
+        id.data,
+        new Date(input.data.endTime),
+      );
+
+      if (result.status === "not-found") {
+        return c.json(
+          { error: "Active tracker sleep session not found." },
+          404,
+        );
+      }
+
+      if (result.status === "invalid-end-time") {
+        return c.json(
+          { error: "Sleep end time must be after start time." },
+          400,
+        );
+      }
+
+      if (result.status === "conflict") {
+        return c.json(
+          { error: "Sleep session has already been completed." },
+          409,
+        );
+      }
+
+      return c.json({ message: "Sleep session completed successfully." });
+    } catch (error) {
+      logDatabaseFailure("complete", error);
+      return c.json({ error: "Unable to complete sleep session." }, 500);
+    }
+  });
+
+  return sleepSessions;
+}
+
+const sleepSessions = createSleepSessionsRoutes();
 
 export default sleepSessions;

@@ -1,4 +1,4 @@
-import { supabase } from "../lib/supabase";
+import type { AuthenticatedBabyContext } from "../middleware/babyContext.js";
 
 export type CreateNoteInput = {
   content: string;
@@ -10,25 +10,29 @@ export type FamilyNoteRecord = {
   createdAt: string;
 };
 
-function getDevelopmentContext() {
-  const familyId = process.env.BABYOS_DEV_FAMILY_ID;
-  const babyId = process.env.BABYOS_DEV_BABY_ID;
-
-  if (!familyId || !babyId) {
-    throw new Error("Development family or baby ID is not configured.");
+function assertAuthenticatedContext(context: AuthenticatedBabyContext) {
+  if (
+    !context.supabase ||
+    !context.familyId ||
+    !context.babyId ||
+    !context.userId
+  ) {
+    throw new Error(
+      "Authenticated family, baby, and user context is required.",
+    );
   }
-
-  return { familyId, babyId };
 }
 
-export async function getFamilyNotes(): Promise<FamilyNoteRecord[]> {
-  const { familyId, babyId } = getDevelopmentContext();
+export async function getFamilyNotes(
+  context: AuthenticatedBabyContext,
+): Promise<FamilyNoteRecord[]> {
+  assertAuthenticatedContext(context);
 
-  const { data, error } = await supabase
+  const { data, error } = await context.supabase
     .from("family_notes")
     .select("id, content, created_at")
-    .eq("family_id", familyId)
-    .eq("baby_id", babyId)
+    .eq("family_id", context.familyId)
+    .eq("baby_id", context.babyId)
     .order("created_at", { ascending: false });
 
   if (error) {
@@ -43,15 +47,17 @@ export async function getFamilyNotes(): Promise<FamilyNoteRecord[]> {
 }
 
 export async function createFamilyNote(
+  context: AuthenticatedBabyContext,
   input: CreateNoteInput,
 ): Promise<FamilyNoteRecord> {
-  const { familyId, babyId } = getDevelopmentContext();
+  assertAuthenticatedContext(context);
 
-  const { data, error } = await supabase
+  const { data, error } = await context.supabase
     .from("family_notes")
     .insert({
-      family_id: familyId,
-      baby_id: babyId,
+      family_id: context.familyId,
+      baby_id: context.babyId,
+      created_by: context.userId,
       content: input.content,
     })
     .select("id, content, created_at")

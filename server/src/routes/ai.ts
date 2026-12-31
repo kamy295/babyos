@@ -1,10 +1,20 @@
 import { Hono } from "hono";
 import { GoogleGenAI, Type } from "@google/genai";
 import { z } from "zod";
-import { getFamilyNotes } from "../repositories/notes.repository";
-import { getBabyEvents } from "../repositories/events.repository";
+import {
+  createAuthMiddleware,
+  type UserClientFactory,
+} from "../middleware/auth.js";
+import {
+  getAuthenticatedBabyContext,
+  requireBabyContext,
+  type BabyContextEnv,
+} from "../middleware/babyContext.js";
+import { requireFamilyContext } from "../middleware/familyContext.js";
+import { getFamilyNotes } from "../repositories/notes.repository.js";
+import { getBabyEvents } from "../repositories/events.repository.js";
 
-const aiRoutes = new Hono();
+const quickCaptureRoutes = new Hono();
 
 const quickCaptureInputSchema = z.object({
   text: z.string().trim().min(1).max(2000),
@@ -123,7 +133,7 @@ export async function generateWithRetry<T>(
   throw new Error("Gemini request failed after retries.");
 }
 
-aiRoutes.post("/quick-capture", async (c) => {
+quickCaptureRoutes.post("/quick-capture", async (c) => {
   const body = await c.req.json().catch(() => null);
   const input = quickCaptureInputSchema.safeParse(body);
 
@@ -252,27 +262,37 @@ ${input.data.text}
   }
 });
 
-aiRoutes.post("/ask", async (c) => {
-  const body = await c.req.json().catch(() => null);
-  const input = askBabyOSInputSchema.safeParse(body);
+export function createAiRoutes(options?: {
+  createUserClient?: UserClientFactory;
+}) {
+  const app = new Hono();
+  const authMiddleware = createAuthMiddleware({
+    createUserClient: options?.createUserClient,
+  });
+  const askRoute = new Hono<BabyContextEnv>();
 
-  if (!input.success) {
-    return c.json(
-      { error: "Please provide a valid question and task list." },
-      400,
-    );
-  }
+  askRoute.post("/", authMiddleware, requireFamilyContext, requireBabyContext, async (c) => {
+    const body = await c.req.json().catch(() => null);
+    const input = askBabyOSInputSchema.safeParse(body);
 
-  const apiKey = process.env.GEMINI_API_KEY;
+    if (!input.success) {
+      return c.json(
+        { error: "Please provide a valid question and task list." },
+        400,
+      );
+    }
 
-  if (!apiKey) {
-    return c.json({ error: "Gemini API key is not configured." }, 500);
-  }
+    const apiKey = process.env.GEMINI_API_KEY;
 
-  const [notesResult, eventsResult] = await Promise.allSettled([
-    getFamilyNotes(),
-    getBabyEvents(),
-  ]);
+    if (!apiKey) {
+      return c.json({ error: "Gemini API key is not configured." }, 500);
+    }
+
+    const context = getAuthenticatedBabyContext(c);
+    const [notesResult, eventsResult] = await Promise.allSettled([
+      getFamilyNotes(context),
+      getBabyEvents(context),
+    ]);
 
   if (notesResult.status === "rejected" || eventsResult.status === "rejected") {
     if (notesResult.status === "rejected") {
@@ -383,6 +403,14 @@ ${JSON.stringify(familyTasks)}
       502,
     );
   }
-});
+  });
+
+  app.route("/", quickCaptureRoutes);
+  app.route("/ask", askRoute);
+
+  return app;
+}
+
+const aiRoutes = createAiRoutes();
 
 export default aiRoutes;
