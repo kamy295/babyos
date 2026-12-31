@@ -1,5 +1,13 @@
 import "./App.css";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import {
   type FamilyNote,
   type FamilyEvent,
@@ -332,14 +340,11 @@ function App() {
   const editingEvent = isMatchingScope(editingEventState, activeScopeKey)
     ? editingEventState.event
     : null;
-  const setEditingEvent = useCallback(
-    (event: FamilyEvent | null) => {
-      setEditingEventState(
-        event ? { scopeKey: activeScopeKeyRef.current, event } : null,
-      );
-    },
-    [],
-  );
+  const setEditingEvent = useCallback((event: FamilyEvent | null) => {
+    setEditingEventState(
+      event ? { scopeKey: activeScopeKeyRef.current, event } : null,
+    );
+  }, []);
   const [isSavingEvent, setIsSavingEvent] = useState(false);
 
   const [isSleepActionInProgress, setIsSleepActionInProgress] = useState(false);
@@ -380,7 +385,9 @@ function App() {
         serverTasks = migration.tasks;
       }
 
-      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
         return;
       }
 
@@ -392,7 +399,9 @@ function App() {
         error: "",
       });
     } catch (error) {
-      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
         return;
       }
 
@@ -518,7 +527,9 @@ function App() {
 
     try {
       await deleteEventRequest(eventId, apiAuth);
-      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
         return;
       }
 
@@ -531,7 +542,9 @@ function App() {
         message: "Your timeline has been updated.",
       });
     } catch (error) {
-      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
         return;
       }
       notify({
@@ -555,7 +568,9 @@ function App() {
 
     try {
       await updateEventRequest(eventId, updates, apiAuth);
-      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
         return;
       }
 
@@ -569,7 +584,9 @@ function App() {
         message: "Your timeline has been updated.",
       });
     } catch (error) {
-      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
         return;
       }
       notify({
@@ -587,7 +604,9 @@ function App() {
 
   const setTasksError = useCallback(
     (error: string, expectedScopeKey = activeScopeKeyRef.current) => {
-      if (!shouldApplyScopedResult(expectedScopeKey, activeScopeKeyRef.current)) {
+      if (
+        !shouldApplyScopedResult(expectedScopeKey, activeScopeKeyRef.current)
+      ) {
         return;
       }
       setTasksState((previous) =>
@@ -607,7 +626,9 @@ function App() {
 
   const setTasks = useCallback(
     (updater: (previous: Task[]) => Task[], expectedScopeKey: string) => {
-      if (!shouldApplyScopedResult(expectedScopeKey, activeScopeKeyRef.current)) {
+      if (
+        !shouldApplyScopedResult(expectedScopeKey, activeScopeKeyRef.current)
+      ) {
         return;
       }
       setTasksState((previous) =>
@@ -644,10 +665,15 @@ function App() {
         title: trimmedTitle,
         dueDate: taskDueDate || null,
       });
-      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
         return;
       }
-      setTasks((previousTasks) => [createdTask, ...previousTasks], requestScopeKey);
+      setTasks(
+        (previousTasks) => [createdTask, ...previousTasks],
+        requestScopeKey,
+      );
       setTaskTitle("");
       setTaskDueDate("");
       notify({
@@ -656,7 +682,9 @@ function App() {
         message: "Your new task has been added.",
       });
     } catch (error) {
-      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
         return;
       }
       const message =
@@ -680,7 +708,9 @@ function App() {
       const updatedTask = await updatePersistedTask(id, {
         completed: isCompleting,
       });
-      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
         return;
       }
       setTasks(
@@ -696,7 +726,9 @@ function App() {
           : `"${task.title}" has been moved back to pending.`,
       });
     } catch (error) {
-      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
         return;
       }
       const message =
@@ -725,7 +757,9 @@ function App() {
         title: editTaskTitle.trim(),
         dueDate: editTaskDueDate || null,
       });
-      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
         return;
       }
       setTasks(
@@ -744,7 +778,9 @@ function App() {
         message: "Your task details have been saved.",
       });
     } catch (error) {
-      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
         return;
       }
       const message =
@@ -764,7 +800,9 @@ function App() {
 
     try {
       await deletePersistedTask(id);
-      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
         return;
       }
       setTasks(
@@ -778,7 +816,9 @@ function App() {
         message: `"${task.title}" has been removed.`,
       });
     } catch (error) {
-      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
         return;
       }
       const message =
@@ -801,7 +841,9 @@ function App() {
 
     try {
       await createSleepEvent(apiAuth, new Date().toISOString());
-      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
         return;
       }
       await fetchEvents();
@@ -813,7 +855,9 @@ function App() {
         message: "Your baby's sleep session has started.",
       });
     } catch (error) {
-      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
         return;
       }
       notify({
@@ -843,7 +887,9 @@ function App() {
         activeSleepSession,
         new Date().toISOString(),
       );
-      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
         return;
       }
 
@@ -856,7 +902,9 @@ function App() {
         message: "Your baby's sleep session has been saved.",
       });
     } catch (error) {
-      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
         return;
       }
       notify({
@@ -885,7 +933,9 @@ function App() {
 
     try {
       await createSleepEvent(apiAuth, startTime, endTime);
-      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
         return false;
       }
       await fetchEvents();
@@ -899,7 +949,9 @@ function App() {
 
       return true;
     } catch (error) {
-      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
         return false;
       }
       notify({
@@ -1023,8 +1075,15 @@ function App() {
   }, [activeScopeKey, apiAuth]);
 
   const migratedLegacyNoteIds =
-    apiAuth.familyId && apiAuth.babyId && notesMigrationVersion >= 0
-      ? readMigratedLegacyNoteIds(localStorage, apiAuth.familyId, apiAuth.babyId)
+    typeof window !== "undefined" &&
+    apiAuth.familyId &&
+    apiAuth.babyId &&
+    notesMigrationVersion >= 0
+      ? readMigratedLegacyNoteIds(
+          window.localStorage,
+          apiAuth.familyId,
+          apiAuth.babyId,
+        )
       : [];
   const pendingLegacyNotes = getPendingLegacyNotes(
     legacyNotes,
@@ -1044,7 +1103,9 @@ function App() {
 
     try {
       const created = await createFamilyNote(apiAuth, trimmed);
-      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
         return;
       }
       setNotesState((previous) => ({
@@ -1062,7 +1123,9 @@ function App() {
         message: "Your family note has been saved.",
       });
     } catch (error) {
-      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
         return;
       }
       setNotesState((previous) => ({
@@ -1092,7 +1155,9 @@ function App() {
         persistedNotes,
         localStorage,
       );
-      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
         return;
       }
       setNotesMigrationVersion((version) => version + 1);
@@ -1118,7 +1183,9 @@ function App() {
         });
       }
     } catch (error) {
-      if (!shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
         return;
       }
       setNotesState((previous) => ({
@@ -1327,7 +1394,11 @@ function App() {
     <main className="app">
       <header className="app-header">
         <div className="brand">
-          <img src="/babyos-logo-new.webp" alt="BabyOS" className="brand-logo" />
+          <img
+            src="/babyos-logo-new.webp"
+            alt="BabyOS"
+            className="brand-logo"
+          />
         </div>
 
         <div className="header-actions">
@@ -1448,7 +1519,11 @@ function App() {
         </div>
       )}
 
-      <section id="notes" className="nav-section" aria-labelledby="family-notes-heading">
+      <section
+        id="notes"
+        className="nav-section"
+        aria-labelledby="family-notes-heading"
+      >
         <div className="section-heading">
           <div>
             <h2 id="family-notes-heading">Family Notes</h2>
