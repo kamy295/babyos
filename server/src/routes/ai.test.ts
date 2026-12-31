@@ -17,19 +17,72 @@ vi.mock("@google/genai", () => ({
   },
 }));
 
-vi.mock("../repositories/notes.repository", () => ({ getFamilyNotes }));
-vi.mock("../repositories/events.repository", () => ({ getBabyEvents }));
+vi.mock("../repositories/notes.repository.js", () => ({ getFamilyNotes }));
+vi.mock("../repositories/events.repository.js", () => ({ getBabyEvents }));
 
+import type { User } from "@supabase/supabase-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
-import aiRoutes from "./ai";
+import type { UserSupabaseClient } from "../lib/supabaseUser";
+import { createAiRoutes } from "./ai";
 
-const app = new Hono().route("/api/ai", aiRoutes);
+const mockUser: User = {
+  id: "user-1",
+  app_metadata: {},
+  user_metadata: {},
+  aud: "authenticated",
+  created_at: "2026-01-01T00:00:00.000Z",
+  email: "parent@example.com",
+  email_confirmed_at: "2026-01-01T00:00:00.000Z",
+};
 
-const postJson = (path: string, body: unknown) =>
+const fakeUserClient = {
+  auth: {
+    getUser: vi.fn(async () => ({
+      data: { user: mockUser },
+      error: null,
+    })),
+  },
+  from: vi.fn((table: string) => {
+    const result =
+      table === "family_members"
+        ? { data: [{ family_id: "fam-1", role: "owner" }], error: null }
+        : table === "families"
+          ? { data: [{ id: "fam-1", name: "Family One" }], error: null }
+          : { data: [{ id: "baby-1", name: "Dhruv" }], error: null };
+    const query = {
+      select: vi.fn(() => query),
+      eq: vi.fn(() => query),
+      in: vi.fn(() => query),
+      then: (
+        onFulfilled: (value: unknown) => unknown,
+        onRejected?: (reason: unknown) => unknown,
+      ) => Promise.resolve(result).then(onFulfilled, onRejected),
+    };
+    return query;
+  }),
+} as unknown as UserSupabaseClient;
+
+const expectedAskContext = {
+  supabase: fakeUserClient,
+  familyId: "fam-1",
+  babyId: "baby-1",
+  userId: "user-1",
+};
+
+const app = new Hono().route(
+  "/api/ai",
+  createAiRoutes({ createUserClient: () => fakeUserClient }),
+);
+
+const postJson = (path: string, body: unknown, headers: Record<string, string> = {}) =>
   app.request(path, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...(path === "/api/ai/ask" ? { Authorization: "Bearer valid-token" } : {}),
+      ...headers,
+    },
     body: JSON.stringify(body),
   });
 
@@ -259,6 +312,18 @@ describe("POST /api/ai/quick-capture", () => {
 });
 
 describe("POST /api/ai/ask", () => {
+  it("returns 401 when Authorization header is missing", async () => {
+    const response = await app.request("/api/ai/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question: "When did the baby sleep?", tasks: [] }),
+    });
+
+    expect(response.status).toBe(401);
+    expect(getFamilyNotes).not.toHaveBeenCalled();
+    expect(getBabyEvents).not.toHaveBeenCalled();
+  });
+
   it("rejects an empty question", async () => {
     const response = await postJson("/api/ai/ask", {
       question: "",
@@ -329,7 +394,9 @@ describe("POST /api/ai/ask", () => {
     });
 
     expect(getFamilyNotes).toHaveBeenCalledOnce();
+    expect(getFamilyNotes).toHaveBeenCalledWith(expectedAskContext);
     expect(getBabyEvents).toHaveBeenCalledOnce();
+    expect(getBabyEvents).toHaveBeenCalledWith(expectedAskContext);
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({
       answer: "Dhruv slept for 90 minutes on November 23.",

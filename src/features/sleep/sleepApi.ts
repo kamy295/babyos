@@ -1,3 +1,8 @@
+import {
+  authenticatedFetch,
+  toApiRequestError,
+  type AuthenticatedApiContext,
+} from "../../lib/authenticatedApi";
 import type { SleepSession } from "../../types/sleep";
 
 const SLEEP_SESSIONS_API_URL = "/api/sleep-sessions";
@@ -6,29 +11,29 @@ type CreateSleepEventResponse = {
   event: {
     id: string;
   };
-  error?: string;
 };
 
-async function getApiError(response: Response): Promise<string> {
-  const result = await response.json().catch(() => null);
-
-  return result?.error ?? "Unable to save sleep session.";
-}
-
 export async function createSleepEvent(
+  auth: AuthenticatedApiContext,
   startTime: string,
   endTime: string | null = null,
+  fetcher: typeof fetch = fetch,
 ): Promise<SleepSession> {
-  const response = await fetch(SLEEP_SESSIONS_API_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
+  const response = await authenticatedFetch(
+    auth,
+    SLEEP_SESSIONS_API_URL,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ startTime, endTime }),
     },
-    body: JSON.stringify({ startTime, endTime }),
-  });
+    fetcher,
+  );
 
   if (!response.ok) {
-    throw new Error(await getApiError(response));
+    throw await toApiRequestError(response, "Unable to save sleep session.");
   }
 
   const result = (await response.json()) as CreateSleepEventResponse;
@@ -45,10 +50,13 @@ export async function createSleepEvent(
 }
 
 export async function completeSleepEvent(
+  auth: AuthenticatedApiContext,
   session: SleepSession,
   endTime: string,
+  fetcher: typeof fetch = fetch,
 ): Promise<SleepSession> {
-  const response = await fetch(
+  const response = await authenticatedFetch(
+    auth,
     `${SLEEP_SESSIONS_API_URL}/${session.id}/complete`,
     {
       method: "PATCH",
@@ -57,10 +65,11 @@ export async function completeSleepEvent(
       },
       body: JSON.stringify({ endTime }),
     },
+    fetcher,
   );
 
   if (!response.ok) {
-    throw new Error(await getApiError(response));
+    throw await toApiRequestError(response, "Unable to save sleep session.");
   }
 
   return {

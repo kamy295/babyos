@@ -1,18 +1,12 @@
 import { createHealthApp } from "./app";
 import { supabase } from "./lib/supabase";
-import notes from "./routes/notes";
 import captures from "./routes/captures";
-import events from "./routes/events";
-import sleepSessions from "./routes/sleepSessions";
 import tasks from "./routes/tasks";
 import aiRoutes from "./routes/ai";
 
 const app = createHealthApp({ corsOrigin: "http://localhost:5173" });
 
-app.route("/api/notes", notes);
 app.route("/api/captures", captures);
-app.route("/api/events", events);
-app.route("/api/sleep-sessions", sleepSessions);
 app.route("/api/tasks", tasks);
 app.route("/api/ai", aiRoutes);
 

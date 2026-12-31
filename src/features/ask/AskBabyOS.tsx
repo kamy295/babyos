@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { Task } from "../../types/tasks";
+import { useAuthenticatedApiContext } from "../auth/useAuthenticatedApi";
 import { askBabyOS } from "./askBabyOSApi";
 import "./AskBabyOS.css";
 
@@ -15,6 +16,7 @@ const SUGGESTED_QUESTIONS = [
 ];
 
 function AskBabyOS({ tasks }: AskBabyOSProps) {
+  const apiAuth = useAuthenticatedApiContext();
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
   const [isLoading, setIsLoading] = useState(false);
@@ -31,7 +33,7 @@ function AskBabyOS({ tasks }: AskBabyOSProps) {
     setAnswer("");
 
     try {
-      const result = await askBabyOS(trimmedQuestion, tasks);
+      const result = await askBabyOS(apiAuth, trimmedQuestion, tasks);
       setAnswer(result);
     } catch (error) {
       setError(
