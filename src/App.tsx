@@ -22,13 +22,16 @@ import {
 import { useAuthenticatedApiContext } from "./features/auth/useAuthenticatedApi";
 import {
   createFamilyNote,
+  deleteFamilyNote,
   getFamilyNotes,
   getPendingLegacyNotes,
   LEGACY_NOTES_STORAGE_KEY,
   migrateLegacyNotesToBackend,
   readMigratedLegacyNoteIds,
+  updateFamilyNote,
   type PersistedFamilyNote,
 } from "./features/notes/notesApi";
+import FamilyNotes from "./features/notes/FamilyNotes";
 import {
   getTimelineFallbackPage,
   INITIAL_TIMELINE_VIEW_STATE,
@@ -219,8 +222,6 @@ function App() {
     !currentNotesState || currentNotesState.status === "loading";
   const notesError =
     currentNotesState?.status === "error" ? currentNotesState.error : "";
-  const [familyNoteInput, setFamilyNoteInput] = useState("");
-  const [isSavingFamilyNote, setIsSavingFamilyNote] = useState(false);
   const [isMigratingNotes, setIsMigratingNotes] = useState(false);
   const [notesMigrationVersion, setNotesMigrationVersion] = useState(0);
   const notesAbortRef = useRef<AbortController | null>(null);
@@ -1091,22 +1092,15 @@ function App() {
     migratedLegacyNoteIds,
   );
 
-  const handleSaveFamilyNote = async (
-    event: React.FormEvent<HTMLFormElement>,
-  ) => {
-    event.preventDefault();
-    const trimmed = familyNoteInput.trim();
-    if (!trimmed || isSavingFamilyNote) return;
-
+  const handleCreateFamilyNote = async (content: string): Promise<boolean> => {
     const requestScopeKey = activeScopeKey;
-    setIsSavingFamilyNote(true);
 
     try {
-      const created = await createFamilyNote(apiAuth, trimmed);
+      const created = await createFamilyNote(apiAuth, content);
       if (
         !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
       ) {
-        return;
+        return false;
       }
       setNotesState((previous) => ({
         scopeKey: requestScopeKey,
@@ -1116,29 +1110,161 @@ function App() {
         status: "success",
         error: "",
       }));
-      setFamilyNoteInput("");
       notify({
         type: "success",
         title: "Note saved",
         message: "Your family note has been saved.",
       });
+      return true;
     } catch (error) {
       if (
         !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
       ) {
-        return;
+        return false;
       }
-      setNotesState((previous) => ({
-        scopeKey: requestScopeKey,
-        notes: isMatchingScope(previous, requestScopeKey)
-          ? previous.notes
-          : EMPTY_PERSISTED_NOTES,
-        status: "error",
-        error:
-          error instanceof Error ? error.message : "Unable to save your note.",
-      }));
-    } finally {
-      setIsSavingFamilyNote(false);
+      const message =
+        error instanceof Error ? error.message : "Unable to save your note.";
+      notify({
+        type: "error",
+        title: "Unable to save note",
+        message,
+      });
+      throw error instanceof Error ? error : new Error(message);
+    }
+  };
+
+  const handleUpdateFamilyNote = async (
+    noteId: string,
+    content: string,
+  ): Promise<boolean> => {
+    const requestScopeKey = activeScopeKey;
+
+    try {
+      const updated = await updateFamilyNote(apiAuth, noteId, { content });
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
+        return false;
+      }
+      setNotesState((previous) =>
+        isMatchingScope(previous, requestScopeKey)
+          ? {
+              ...previous,
+              notes: previous.notes.map((note) =>
+                note.id === updated.id ? updated : note,
+              ),
+            }
+          : previous,
+      );
+      notify({
+        type: "success",
+        title: "Note updated",
+        message: "Your family note has been updated.",
+      });
+      return true;
+    } catch (error) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
+        return false;
+      }
+      const message =
+        error instanceof Error ? error.message : "Unable to update your note.";
+      notify({
+        type: "error",
+        title: "Unable to update note",
+        message,
+      });
+      throw error instanceof Error ? error : new Error(message);
+    }
+  };
+
+  const handleToggleFamilyNote = async (
+    noteId: string,
+    completed: boolean,
+  ): Promise<boolean> => {
+    const requestScopeKey = activeScopeKey;
+
+    try {
+      const updated = await updateFamilyNote(apiAuth, noteId, { completed });
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
+        return false;
+      }
+      setNotesState((previous) =>
+        isMatchingScope(previous, requestScopeKey)
+          ? {
+              ...previous,
+              notes: previous.notes.map((note) =>
+                note.id === updated.id ? updated : note,
+              ),
+            }
+          : previous,
+      );
+      notify({
+        type: "success",
+        title: completed ? "Note completed" : "Note reopened",
+        message: completed
+          ? "Moved to Completed notes."
+          : "Moved back to active notes.",
+      });
+      return true;
+    } catch (error) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
+        return false;
+      }
+      const message =
+        error instanceof Error ? error.message : "Unable to update your note.";
+      notify({
+        type: "error",
+        title: "Unable to update note",
+        message,
+      });
+      throw error instanceof Error ? error : new Error(message);
+    }
+  };
+
+  const handleDeleteFamilyNote = async (noteId: string): Promise<boolean> => {
+    const requestScopeKey = activeScopeKey;
+
+    try {
+      const deletedId = await deleteFamilyNote(apiAuth, noteId);
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
+        return false;
+      }
+      setNotesState((previous) =>
+        isMatchingScope(previous, requestScopeKey)
+          ? {
+              ...previous,
+              notes: previous.notes.filter((note) => note.id !== deletedId),
+            }
+          : previous,
+      );
+      notify({
+        type: "success",
+        title: "Note deleted",
+        message: "Your family note has been removed.",
+      });
+      return true;
+    } catch (error) {
+      if (
+        !shouldApplyScopedResult(requestScopeKey, activeScopeKeyRef.current)
+      ) {
+        return false;
+      }
+      const message =
+        error instanceof Error ? error.message : "Unable to delete your note.";
+      notify({
+        type: "error",
+        title: "Unable to delete note",
+        message,
+      });
+      throw error instanceof Error ? error : new Error(message);
     }
   };
 
@@ -1519,81 +1645,20 @@ function App() {
         </div>
       )}
 
-      <section
-        id="notes"
-        className="nav-section"
-        aria-labelledby="family-notes-heading"
-      >
-        <div className="section-heading">
-          <div>
-            <h2 id="family-notes-heading">Family Notes</h2>
-            <p>Saved notes for your selected baby.</p>
-          </div>
-        </div>
-
-        {pendingLegacyNotes.length > 0 && (
-          <div role="status">
-            <p>
-              {pendingLegacyNotes.length} saved local note(s) can be imported to
-              your account. Original local notes will be preserved.
-            </p>
-            <button
-              type="button"
-              className="action-button"
-              onClick={() => void handleImportLegacyNotes()}
-              disabled={isMigratingNotes}
-            >
-              {isMigratingNotes ? "Importing..." : "Import local notes"}
-            </button>
-          </div>
-        )}
-
-        <form onSubmit={(event) => void handleSaveFamilyNote(event)}>
-          <label htmlFor="family-note-input">Add a family note</label>
-          <textarea
-            id="family-note-input"
-            value={familyNoteInput}
-            onChange={(event) => setFamilyNoteInput(event.target.value)}
-            maxLength={2000}
-            disabled={isSavingFamilyNote}
-          />
-          <button
-            type="submit"
-            className="action-button"
-            disabled={!familyNoteInput.trim() || isSavingFamilyNote}
-          >
-            {isSavingFamilyNote ? "Saving..." : "Save note"}
-          </button>
-        </form>
-
-        {notesError && (
-          <div role="alert">
-            <p>{notesError}</p>
-            <button
-              type="button"
-              className="action-button"
-              onClick={() => void fetchNotes()}
-              disabled={isLoadingNotes}
-            >
-              Retry
-            </button>
-          </div>
-        )}
-
-        {isLoadingNotes ? (
-          <p role="status">Loading notes...</p>
-        ) : persistedNotes.length === 0 ? (
-          <p>No family notes saved yet.</p>
-        ) : (
-          <ul>
-            {persistedNotes.map((note) => (
-              <li key={note.id}>
-                <p>{note.content}</p>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      <FamilyNotes
+        key={activeScopeKey}
+        notes={persistedNotes}
+        isLoading={isLoadingNotes}
+        error={notesError}
+        onRetry={() => void fetchNotes()}
+        pendingLegacyNotesCount={pendingLegacyNotes.length}
+        isMigratingNotes={isMigratingNotes}
+        onImportLegacyNotes={() => void handleImportLegacyNotes()}
+        onCreateNote={handleCreateFamilyNote}
+        onUpdateNote={handleUpdateFamilyNote}
+        onToggleNote={handleToggleFamilyNote}
+        onDeleteNote={handleDeleteFamilyNote}
+      />
 
       {SHOW_DEV_ONLY_FEATURES && (
         <div id="tasks" className="nav-section">

@@ -9,10 +9,18 @@ export type PersistedFamilyNote = {
   id: string;
   content: string;
   createdAt: string;
+  updatedAt: string;
+  completed: boolean;
+  completedAt: string | null;
+};
+
+export type UpdateFamilyNoteInput = {
+  content?: string;
+  completed?: boolean;
 };
 
 export const LEGACY_NOTES_STORAGE_KEY = "babyos:family-notes";
-const MAX_NOTE_CONTENT_LENGTH = 2000;
+export const MAX_NOTE_CONTENT_LENGTH = 2000;
 
 function getMigrationMarkerKey(familyId: string, babyId: string): string {
   return `babyos:migrated-note-ids:${familyId}:${babyId}`;
@@ -120,6 +128,67 @@ export async function createFamilyNote(
   }
 
   return data.note;
+}
+
+export async function updateFamilyNote(
+  auth: AuthenticatedApiContext,
+  noteId: string,
+  updates: UpdateFamilyNoteInput,
+  options?: { fetcher?: typeof fetch },
+): Promise<PersistedFamilyNote> {
+  const payload: UpdateFamilyNoteInput = {};
+  if (updates.content !== undefined) {
+    payload.content = updates.content.trim();
+  }
+  if (updates.completed !== undefined) {
+    payload.completed = updates.completed;
+  }
+
+  const response = await authenticatedFetch(
+    auth,
+    `/api/notes/${encodeURIComponent(noteId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+    options?.fetcher,
+  );
+
+  if (!response.ok) {
+    throw await toApiRequestError(response, "Unable to update your note.");
+  }
+
+  const data = (await response.json()) as { note?: PersistedFamilyNote };
+  if (!data.note?.id) {
+    throw new Error("The server did not return the updated note.");
+  }
+
+  return data.note;
+}
+
+export async function deleteFamilyNote(
+  auth: AuthenticatedApiContext,
+  noteId: string,
+  options?: { fetcher?: typeof fetch },
+): Promise<string> {
+  const response = await authenticatedFetch(
+    auth,
+    `/api/notes/${encodeURIComponent(noteId)}`,
+    { method: "DELETE" },
+    options?.fetcher,
+  );
+
+  if (!response.ok) {
+    throw await toApiRequestError(response, "Unable to delete your note.");
+  }
+
+  const data = (await response.json()) as { deletedId?: string };
+  if (!data.deletedId) {
+    throw new Error("The server did not confirm the deleted note.");
+  }
+
+  return data.deletedId;
 }
 
 export type MigrateLegacyNotesResult = {
