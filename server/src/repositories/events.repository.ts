@@ -57,6 +57,78 @@ export async function getBabyEvents(
   return data;
 }
 
+export type SearchBabyEventsInput = {
+  category?:
+    | "Sleep"
+    | "Feeding"
+    | "Activity"
+    | "Health"
+    | "Milestone"
+    | "General";
+  startDate?: string;
+  endDate?: string;
+  limit?: number;
+};
+
+export type BabyEventSearchRecord = {
+  content: string;
+  category: string;
+  event_date: string | null;
+  end_date: string | null;
+  start_time: string | null;
+  end_time: string | null;
+  quantity: number | null;
+  unit: string | null;
+  duration_minutes: number | null;
+  recorded_at: string;
+  created_at: string;
+};
+
+const SEARCH_BABY_EVENT_COLUMNS =
+  "content, category, event_date, end_date, start_time, end_time, quantity, unit, duration_minutes, recorded_at, created_at";
+
+const DEFAULT_SEARCH_LIMIT = 20;
+const MAX_SEARCH_LIMIT = 50;
+
+export async function searchBabyEvents(
+  context: AuthenticatedBabyContext,
+  input: SearchBabyEventsInput = {},
+): Promise<BabyEventSearchRecord[]> {
+  assertAuthenticatedContext(context);
+
+  const limit = Math.min(
+    MAX_SEARCH_LIMIT,
+    Math.max(1, input.limit ?? DEFAULT_SEARCH_LIMIT),
+  );
+
+  let query = context.supabase
+    .from("baby_events")
+    .select(SEARCH_BABY_EVENT_COLUMNS)
+    .eq("family_id", context.familyId)
+    .eq("baby_id", context.babyId);
+
+  if (input.category) {
+    query = query.eq("category", input.category);
+  }
+  if (input.startDate) {
+    query = query.gte("event_date", input.startDate);
+  }
+  if (input.endDate) {
+    query = query.lte("event_date", input.endDate);
+  }
+
+  const { data, error } = await query
+    .order("event_date", { ascending: false, nullsFirst: false })
+    .order("created_at", { ascending: false })
+    .limit(limit);
+
+  if (error) {
+    throw error;
+  }
+
+  return data;
+}
+
 export async function deleteBabyEvent(
   context: AuthenticatedBabyContext,
   eventId: string,

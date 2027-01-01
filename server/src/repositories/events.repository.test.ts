@@ -5,6 +5,7 @@ import {
   createBabyEvent,
   deleteBabyEvent,
   getBabyEvents,
+  searchBabyEvents,
   updateBabyEvent,
 } from "./events.repository";
 
@@ -19,7 +20,10 @@ function createMockSupabase() {
     update: vi.fn(),
     insert: vi.fn(),
     eq: vi.fn(),
+    gte: vi.fn(),
+    lte: vi.fn(),
     order: vi.fn(),
+    limit: vi.fn(),
     maybeSingle: vi.fn(),
     single: vi.fn(),
     then: (
@@ -36,7 +40,10 @@ function createMockSupabase() {
   queryBuilder.update.mockReturnValue(queryBuilder);
   queryBuilder.insert.mockReturnValue(queryBuilder);
   queryBuilder.eq.mockReturnValue(queryBuilder);
+  queryBuilder.gte.mockReturnValue(queryBuilder);
+  queryBuilder.lte.mockReturnValue(queryBuilder);
   queryBuilder.order.mockReturnValue(queryBuilder);
+  queryBuilder.limit.mockReturnValue(queryBuilder);
   queryBuilder.maybeSingle.mockReturnValue(queryBuilder);
   queryBuilder.single.mockReturnValue(queryBuilder);
 
@@ -369,4 +376,47 @@ describe("createBabyEvent", () => {
       });
     },
   );
+});
+
+describe("searchBabyEvents", () => {
+  it("scopes by family and baby, applies filters, sorts event_date DESC NULLS LAST then created_at DESC, and omits internal fields", async () => {
+    const mock = createMockSupabase();
+    mock.setResult({ data: [], error: null });
+
+    await searchBabyEvents(makeContext(mock.supabase), {
+      category: "Sleep",
+      startDate: "2026-11-01",
+      endDate: "2026-11-30",
+      limit: 12,
+    });
+
+    const selected = String(mock.queryBuilder.select.mock.calls[0]?.[0]);
+    expect(selected).not.toContain("media_url");
+    expect(selected).not.toContain("source_note_id");
+    expect(selected).not.toMatch(/\bid\b/);
+    expect(mock.queryBuilder.eq).toHaveBeenNthCalledWith(1, "family_id", "family-a");
+    expect(mock.queryBuilder.eq).toHaveBeenNthCalledWith(2, "baby_id", "baby-a1");
+    expect(mock.queryBuilder.eq).toHaveBeenNthCalledWith(3, "category", "Sleep");
+    expect(mock.queryBuilder.gte).toHaveBeenCalledWith("event_date", "2026-11-01");
+    expect(mock.queryBuilder.lte).toHaveBeenCalledWith("event_date", "2026-11-30");
+    expect(mock.queryBuilder.order).toHaveBeenNthCalledWith(1, "event_date", {
+      ascending: false,
+      nullsFirst: false,
+    });
+    expect(mock.queryBuilder.order).toHaveBeenNthCalledWith(2, "created_at", {
+      ascending: false,
+    });
+    expect(mock.queryBuilder.limit).toHaveBeenCalledWith(12);
+  });
+
+  it("defaults limit to 20 and clamps above 50", async () => {
+    const mock = createMockSupabase();
+    mock.setResult({ data: [], error: null });
+
+    await searchBabyEvents(makeContext(mock.supabase));
+    expect(mock.queryBuilder.limit).toHaveBeenLastCalledWith(20);
+
+    await searchBabyEvents(makeContext(mock.supabase), { limit: 200 });
+    expect(mock.queryBuilder.limit).toHaveBeenLastCalledWith(50);
+  });
 });

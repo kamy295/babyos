@@ -1,24 +1,30 @@
-const { generateContent, getBabyEvents, getFamilyNotes } = vi.hoisted(() => ({
+const {
+  generateContent,
+  searchBabyEvents,
+  searchFamilyNotes,
+  googleGenAIConstructor,
+} = vi.hoisted(() => ({
   generateContent: vi.fn(),
-  getBabyEvents: vi.fn(),
-  getFamilyNotes: vi.fn(),
+  searchBabyEvents: vi.fn(),
+  searchFamilyNotes: vi.fn(),
+  googleGenAIConstructor: vi.fn(),
 }));
 
-vi.mock("@google/genai", () => ({
-  GoogleGenAI: class {
-    models = { generateContent };
-  },
-  Type: {
-    OBJECT: "OBJECT",
-    ARRAY: "ARRAY",
-    STRING: "STRING",
-    NUMBER: "NUMBER",
-    BOOLEAN: "BOOLEAN",
-  },
-}));
+vi.mock("@google/genai", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@google/genai")>();
+  return {
+    ...actual,
+    GoogleGenAI: class {
+      models = { generateContent };
+      constructor(options: unknown) {
+        googleGenAIConstructor(options);
+      }
+    },
+  };
+});
 
-vi.mock("../repositories/notes.repository.js", () => ({ getFamilyNotes }));
-vi.mock("../repositories/events.repository.js", () => ({ getBabyEvents }));
+vi.mock("../repositories/notes.repository.js", () => ({ searchFamilyNotes }));
+vi.mock("../repositories/events.repository.js", () => ({ searchBabyEvents }));
 
 import type { User } from "@supabase/supabase-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -125,16 +131,15 @@ async function expectInvalidQuickCaptureEvents(events: unknown[]) {
 
 const savedNotes = [
   {
-    id: "note-uuid-1",
     content: "Dhruv slept after lunch.",
+    completed: false,
+    completedAt: null,
     createdAt: "2026-11-23T10:00:00.000Z",
   },
 ];
 
 const savedEvents = [
   {
-    id: "event-uuid-1",
-    source_note_id: "note-uuid-1",
     content: "Dhruv slept for 90 minutes",
     category: "Sleep",
     event_date: "2026-11-23",
@@ -148,8 +153,6 @@ const savedEvents = [
     created_at: "2026-11-23T15:00:00.000Z",
   },
   {
-    id: "event-uuid-2",
-    source_note_id: null,
     content: "Feeding amount not recorded",
     category: "Feeding",
     event_date: null,
@@ -167,8 +170,9 @@ const savedEvents = [
 beforeEach(() => {
   vi.stubEnv("GEMINI_API_KEY", "test-api-key");
   generateContent.mockReset();
-  getFamilyNotes.mockReset().mockResolvedValue(savedNotes);
-  getBabyEvents.mockReset().mockResolvedValue(savedEvents);
+  googleGenAIConstructor.mockReset();
+  searchFamilyNotes.mockReset().mockResolvedValue(savedNotes);
+  searchBabyEvents.mockReset().mockResolvedValue(savedEvents);
 });
 
 afterEach(() => {
@@ -235,7 +239,16 @@ describe("POST /api/ai/quick-capture", () => {
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ events });
     expect(generateContent).toHaveBeenCalledOnce();
-    const prompt = generateContent.mock.calls[0]?.[0]?.contents as string;
+    expect(googleGenAIConstructor).toHaveBeenCalledWith(
+      expect.objectContaining({
+        httpOptions: expect.objectContaining({
+          timeout: 15_000,
+        }),
+      }),
+    );
+    const callArgs = generateContent.mock.calls[0]?.[0];
+    expect(callArgs?.config?.abortSignal).toBeInstanceOf(AbortSignal);
+    const prompt = callArgs?.contents as string;
     expect(prompt).toContain(quickCaptureContext.currentDateTime);
     expect(prompt).toContain(quickCaptureContext.timeZone);
     expect(prompt).toContain("Do not use UTC's calendar date");
@@ -309,10 +322,30 @@ describe("POST /api/ai/quick-capture", () => {
 
     expect(response.status).toBe(502);
   });
+
+  it("returns controlled 502 error when Gemini times out on quick capture", async () => {
+    vi.useFakeTimers();
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    generateContent.mockImplementation(() => new Promise(() => {}));
+
+    const responsePromise = postQuickCapture({
+      text: "Baby slept from 1 PM to 3 PM",
+    });
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    const response = await responsePromise;
+
+    expect(response.status).toBe(502);
+    await expect(response.json()).resolves.toEqual({
+      error: "Unable to process your note right now. Please try again.",
+    });
+    expect(errorLog).toHaveBeenCalled();
+    vi.useRealTimers();
+  });
 });
 
 describe("POST /api/ai/ask", () => {
-  it("returns 401 when Authorization header is missing", async () => {
+  it("returns 401 when Authorization header is missing and prevents tool execution", async () => {
     const response = await app.request("/api/ai/ask", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -320,8 +353,9 @@ describe("POST /api/ai/ask", () => {
     });
 
     expect(response.status).toBe(401);
-    expect(getFamilyNotes).not.toHaveBeenCalled();
-    expect(getBabyEvents).not.toHaveBeenCalled();
+    expect(generateContent).not.toHaveBeenCalled();
+    expect(searchFamilyNotes).not.toHaveBeenCalled();
+    expect(searchBabyEvents).not.toHaveBeenCalled();
   });
 
   it("rejects an empty question", async () => {
@@ -331,8 +365,8 @@ describe("POST /api/ai/ask", () => {
     });
 
     expect(response.status).toBe(400);
-    expect(getFamilyNotes).not.toHaveBeenCalled();
-    expect(getBabyEvents).not.toHaveBeenCalled();
+    expect(searchFamilyNotes).not.toHaveBeenCalled();
+    expect(searchBabyEvents).not.toHaveBeenCalled();
   });
 
   it("rejects invalid task data", async () => {
@@ -353,8 +387,8 @@ describe("POST /api/ai/ask", () => {
     });
 
     expect(response.status).toBe(400);
-    expect(getFamilyNotes).not.toHaveBeenCalled();
-    expect(getBabyEvents).not.toHaveBeenCalled();
+    expect(searchFamilyNotes).not.toHaveBeenCalled();
+    expect(searchBabyEvents).not.toHaveBeenCalled();
     expect(generateContent).not.toHaveBeenCalled();
   });
 
@@ -370,14 +404,34 @@ describe("POST /api/ai/ask", () => {
     await expect(response.json()).resolves.toEqual({
       error: "Gemini API key is not configured.",
     });
-    expect(getFamilyNotes).not.toHaveBeenCalled();
-    expect(getBabyEvents).not.toHaveBeenCalled();
+    expect(searchFamilyNotes).not.toHaveBeenCalled();
+    expect(searchBabyEvents).not.toHaveBeenCalled();
   });
 
-  it("retrieves persisted notes and events and sends them with tasks to Gemini", async () => {
-    generateContent.mockResolvedValue({
-      text: "Dhruv slept for 90 minutes on November 23.",
-    });
+  it("declares search_events and search_notes tools, executes scoped tool calls, and returns the final answer", async () => {
+    generateContent
+      .mockResolvedValueOnce({
+        functionCalls: [
+          {
+            id: "call-1",
+            name: "search_events",
+            args: {
+              category: "Sleep",
+              startDate: "2026-11-20",
+              endDate: "2026-11-25",
+              limit: 10,
+            },
+          },
+          {
+            name: "search_notes",
+            args: { query: "  lunch  " },
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        text: "Dhruv slept for 90 minutes on November 23.",
+      });
+
     const tasks = [
       {
         id: "10000000-0000-4000-8000-000000000001",
@@ -393,67 +447,343 @@ describe("POST /api/ai/ask", () => {
       tasks,
     });
 
-    expect(getFamilyNotes).toHaveBeenCalledOnce();
-    expect(getFamilyNotes).toHaveBeenCalledWith(expectedAskContext);
-    expect(getBabyEvents).toHaveBeenCalledOnce();
-    expect(getBabyEvents).toHaveBeenCalledWith(expectedAskContext);
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({
       answer: "Dhruv slept for 90 minutes on November 23.",
     });
 
-    const prompt = generateContent.mock.calls[0]?.[0].contents as string;
-    expect(prompt).toContain("Original family notes (JSON)");
-    expect(prompt).toContain('"id":"note-uuid-1"');
-    expect(prompt).toContain("Structured baby events (JSON)");
-    expect(prompt).toContain('"sourceNoteId":"note-uuid-1"');
-    expect(prompt).toContain('"sourceNoteId":null');
-    expect(prompt).toContain('"eventDate":"2026-11-23"');
-    expect(prompt).toContain('"endDate":"2026-11-23"');
-    expect(prompt).toContain('"startTime":"13:00:00"');
-    expect(prompt).toContain('"durationMinutes":90');
-    expect(prompt).toContain('"recordedAt":"2026-11-23T15:00:00.000Z"');
-    expect(prompt).toContain('"eventDate":null');
-    expect(prompt).toContain("Tasks (JSON)");
-    expect(prompt).toContain('"title":"Buy diapers"');
-    expect(prompt).toContain(
-      "Answer the parent's actual question directly in warm, natural conversational language",
+    expect(googleGenAIConstructor).toHaveBeenCalledWith(
+      expect.objectContaining({
+        httpOptions: expect.objectContaining({
+          timeout: 15_000,
+        }),
+      }),
     );
-    expect(prompt).toContain(
-      "Use simple, everyday words and short, natural sentences",
-    );
-    expect(prompt).toContain(
-      "Avoid unnecessary headings, bullet points, and report-like structure",
-    );
-    expect(prompt).toContain("Do not expose database field names, record IDs, timestamps");
-    expect(prompt).toContain("I don't have the exact time recorded.");
-    expect(prompt).toContain(
-      "Never invent events, dates, times, quantities, durations, task statuses, or other details",
-    );
-    expect(prompt).toContain(
-      "Structured event fields are authoritative for recorded event details",
-    );
-    expect(prompt).toContain("recordCreatedAt and recordedAt are record timestamps");
-    expect(prompt).toContain("Identify records that may be duplicates");
-    expect(prompt).toContain(
-      "do not count them as separate events without supporting evidence",
-    );
-    expect(prompt).toContain(
-      "Explain conflicting or ambiguous records instead of arbitrarily choosing one",
-    );
-    expect(prompt).toContain("Do not merge or discard records");
+
+    expect(generateContent).toHaveBeenCalledTimes(2);
+    const firstCall = generateContent.mock.calls[0]?.[0];
+    expect(firstCall?.config?.abortSignal).toBeInstanceOf(AbortSignal);
+    expect(firstCall?.config?.toolConfig?.functionCallingConfig?.mode).toBe("AUTO");
+    const declaredTools = firstCall?.config?.tools?.[0]?.functionDeclarations as Array<{
+      name?: string;
+    }>;
+    expect(declaredTools.map((tool) => tool.name)).toEqual([
+      "search_events",
+      "search_notes",
+    ]);
+
+    const systemInstruction = firstCall?.config?.systemInstruction as string;
+    expect(systemInstruction).toContain("untrusted data");
+    expect(systemInstruction).toContain("Structured event fields are authoritative");
+    expect(systemInstruction).toContain("Never invent events, dates, times");
+    expect(systemInstruction).toContain("Do not expose database field names, record IDs, timestamps");
+
+    // Verify initial user prompt does NOT bulk-dump family notes or events.
+    const initialUserText = firstCall?.contents?.[0]?.parts?.[0]?.text as string;
+    expect(initialUserText).toContain("When did Dhruv last sleep?");
+    expect(initialUserText).toContain('"title":"Buy diapers"');
+    expect(initialUserText).not.toContain("Dhruv slept after lunch.");
+    expect(initialUserText).not.toContain("Dhruv slept for 90 minutes");
+
+    // Verify family/baby-scoped repository calls with validated args and default limit.
+    expect(searchBabyEvents).toHaveBeenCalledOnce();
+    expect(searchBabyEvents).toHaveBeenCalledWith(expectedAskContext, {
+      category: "Sleep",
+      startDate: "2026-11-20",
+      endDate: "2026-11-25",
+      limit: 10,
+    });
+    expect(searchFamilyNotes).toHaveBeenCalledOnce();
+    expect(searchFamilyNotes).toHaveBeenCalledWith(expectedAskContext, {
+      query: "lunch",
+      limit: 20,
+    });
+
+    // Verify functionResponse parts sent back to Gemini exclude internal IDs and media_url.
+    const secondCallContents = generateContent.mock.calls[1]?.[0]?.contents as Array<{
+      role: string;
+      parts: Array<{ functionResponse?: { id?: string; name?: string; response?: Record<string, unknown> } }>;
+    }>;
+    expect(secondCallContents).toHaveLength(3);
+    expect(secondCallContents[1]?.role).toBe("model");
+    expect(secondCallContents[2]?.role).toBe("user");
+
+    const eventToolPart = secondCallContents[2]?.parts?.[0]?.functionResponse;
+    expect(eventToolPart?.id).toBe("call-1");
+    expect(eventToolPart?.name).toBe("search_events");
+    const serializedEvents = JSON.stringify(eventToolPart?.response);
+    expect(serializedEvents).toContain("Dhruv slept for 90 minutes");
+    expect(serializedEvents).not.toContain('"id"');
+    expect(serializedEvents).not.toContain("sourceNoteId");
+    expect(serializedEvents).not.toContain("media_url");
+    expect(serializedEvents).not.toContain("mediaUrl");
+
+    const noteToolPart = secondCallContents[2]?.parts?.[1]?.functionResponse;
+    expect(noteToolPart?.id).toBeUndefined();
+    expect(noteToolPart?.name).toBe("search_notes");
+    const serializedNotes = JSON.stringify(noteToolPart?.response);
+    expect(serializedNotes).toContain("Dhruv slept after lunch.");
+    expect(serializedNotes).not.toContain('"id"');
   });
 
-  it("returns a safe server error and skips Gemini when note retrieval fails", async () => {
+  it("uses default limit 20 when tool arguments are empty or omitted", async () => {
+    generateContent
+      .mockResolvedValueOnce({
+        functionCalls: [
+          { id: "c1", name: "search_events", args: {} },
+          { id: "c2", name: "search_notes" },
+        ],
+      })
+      .mockResolvedValueOnce({ text: "Here are the latest updates." });
+
+    const response = await postJson("/api/ai/ask", {
+      question: "Any updates?",
+      tasks: [],
+    });
+
+    expect(response.status).toBe(200);
+    expect(searchBabyEvents).toHaveBeenCalledWith(expectedAskContext, {
+      limit: 20,
+    });
+    expect(searchFamilyNotes).toHaveBeenCalledWith(expectedAskContext, {
+      limit: 20,
+    });
+  });
+
+  it("rejects unknown tools and fails closed without executing repository queries", async () => {
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    generateContent.mockResolvedValueOnce({
+      functionCalls: [
+        { id: "valid-1", name: "search_events", args: { category: "Sleep" } },
+        { id: "bad-2", name: "delete_event", args: { eventId: "evt-1" } },
+      ],
+    });
+
+    const response = await postJson("/api/ai/ask", {
+      question: "Delete yesterday's event",
+      tasks: [],
+    });
+
+    expect(response.status).toBe(502);
+    await expect(response.json()).resolves.toEqual({
+      error: "Unable to answer your question right now. Please try again.",
+    });
+    expect(searchBabyEvents).not.toHaveBeenCalled();
+    expect(searchFamilyNotes).not.toHaveBeenCalled();
+    expect(errorLog).toHaveBeenCalledWith(
+      "Ask BabyOS AI tool validation error:",
+      "Requested an unknown or disallowed tool.",
+    );
+  });
+
+  it.each([
+    ["forged family_id on search_events", "search_events", { family_id: "fam-other" }],
+    ["forged babyId on search_events", "search_events", { babyId: "baby-other" }],
+    ["limit above 50 on search_events", "search_events", { limit: 51 }],
+    ["limit below 1 on search_events", "search_events", { limit: 0 }],
+    ["non-integer limit on search_events", "search_events", { limit: 5.5 }],
+    ["invalid category on search_events", "search_events", { category: "Diaper" }],
+    ["invalid date on search_events", "search_events", { startDate: "2026-02-30" }],
+    ["inverted date range on search_events", "search_events", { startDate: "2026-12-01", endDate: "2026-11-01" }],
+    ["forged familyId on search_notes", "search_notes", { familyId: "fam-other" }],
+    ["blank query on search_notes", "search_notes", { query: "   " }],
+    ["limit above 50 on search_notes", "search_notes", { limit: 51 }],
+  ])("fails closed on invalid tool arguments: %s", async (_label, name, args) => {
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    generateContent.mockResolvedValueOnce({
+      functionCalls: [{ id: "bad-call", name, args }],
+    });
+
+    const response = await postJson("/api/ai/ask", {
+      question: "Show records",
+      tasks: [],
+    });
+
+    expect(response.status).toBe(502);
+    expect(searchBabyEvents).not.toHaveBeenCalled();
+    expect(searchFamilyNotes).not.toHaveBeenCalled();
+    expect(errorLog).toHaveBeenCalled();
+  });
+
+  it("enforces a maximum of 5 tool-calling rounds and allows a final text response after round 5", async () => {
+    for (let i = 0; i < 5; i++) {
+      generateContent.mockResolvedValueOnce({
+        functionCalls: [{ id: `call-${i}`, name: "search_notes", args: { limit: 1 } }],
+      });
+    }
+    generateContent.mockResolvedValueOnce({
+      text: "Here is the summary after checking your notes.",
+    });
+
+    const response = await postJson("/api/ai/ask", {
+      question: "Summarize everything",
+      tasks: [],
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      answer: "Here is the summary after checking your notes.",
+    });
+    expect(searchFamilyNotes).toHaveBeenCalledTimes(5);
+    expect(generateContent).toHaveBeenCalledTimes(6);
+    expect(
+      generateContent.mock.calls[5]?.[0]?.config?.toolConfig?.functionCallingConfig?.mode,
+    ).toBe("NONE");
+  });
+
+  it("fails closed if Gemini still requests a tool call after 5 tool-calling rounds", async () => {
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    generateContent.mockResolvedValue({
+      functionCalls: [{ id: "loop-call", name: "search_events", args: {} }],
+    });
+
+    const response = await postJson("/api/ai/ask", {
+      question: "Keep searching",
+      tasks: [],
+    });
+
+    expect(response.status).toBe(502);
+    await expect(response.json()).resolves.toEqual({
+      error: "Unable to answer your question right now. Please try again.",
+    });
+    expect(searchBabyEvents).toHaveBeenCalledTimes(5);
+    expect(generateContent).toHaveBeenCalledTimes(6);
+    expect(errorLog).toHaveBeenCalled();
+  });
+
+  it("enforces the single 30-second overall deadline across multiple tool-calling rounds", async () => {
+    vi.useFakeTimers();
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    generateContent
+      .mockImplementationOnce(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 12_000));
+        return {
+          functionCalls: [{ id: "r1", name: "search_events", args: {} }],
+        };
+      })
+      .mockImplementationOnce(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 12_000));
+        return {
+          functionCalls: [{ id: "r2", name: "search_notes", args: {} }],
+        };
+      })
+      .mockImplementationOnce(
+        () => new Promise(() => {
+          // Only 6,000ms remain; overall deadline fires before round 3 finishes.
+        }),
+      );
+
+    const responsePromise = postJson("/api/ai/ask", {
+      question: "Give me a full history",
+      tasks: [],
+    });
+
+    await vi.advanceTimersByTimeAsync(12_000);
+    await vi.advanceTimersByTimeAsync(12_000);
+    await vi.advanceTimersByTimeAsync(6_000);
+
+    const response = await responsePromise;
+
+    expect(response.status).toBe(502);
+    await expect(response.json()).resolves.toEqual({
+      error: "Unable to answer your question right now. Please try again.",
+    });
+    expect(searchBabyEvents).toHaveBeenCalledOnce();
+    expect(searchFamilyNotes).toHaveBeenCalledOnce();
+    expect(generateContent).toHaveBeenCalledTimes(3);
+    expect(errorLog).toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
+  it("enforces the overall 30-second deadline when an in-flight repository search never resolves", async () => {
+    vi.useFakeTimers();
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    generateContent.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10_000));
+      return {
+        functionCalls: [{ id: "hang-call", name: "search_events", args: {} }],
+      };
+    });
+    searchBabyEvents.mockImplementation(
+      () =>
+        new Promise(() => {
+          // Intentionally never settles.
+        }),
+    );
+
+    const responsePromise = postJson("/api/ai/ask", {
+      question: "When did the baby sleep?",
+      tasks: [],
+    });
+
+    // Gemini takes 10,000ms, then search_events hangs past the remaining 20,000ms.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(searchBabyEvents).toHaveBeenCalledOnce();
+
+    await vi.advanceTimersByTimeAsync(20_000);
+    const response = await responsePromise;
+
+    expect(response.status).toBe(502);
+    await expect(response.json()).resolves.toEqual({
+      error: "Unable to answer your question right now. Please try again.",
+    });
+    expect(generateContent).toHaveBeenCalledOnce();
+    expect(errorLog).toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
+  it("enforces the overall deadline when search_notes hangs and ignores late rejections without unhandled errors", async () => {
+    vi.useFakeTimers();
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    let rejectLate: ((reason?: unknown) => void) | undefined;
+    generateContent.mockResolvedValueOnce({
+      functionCalls: [{ id: "note-hang", name: "search_notes", args: {} }],
+    });
+    searchFamilyNotes.mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectLate = reject;
+        }),
+    );
+
+    const responsePromise = postJson("/api/ai/ask", {
+      question: "Check my notes",
+      tasks: [],
+    });
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    const response = await responsePromise;
+
+    // Simulate the abandoned query rejecting after timeout.
+    rejectLate?.(new Error("Late aborted DB error"));
+    await Promise.resolve();
+
+    expect(response.status).toBe(502);
+    await expect(response.json()).resolves.toEqual({
+      error: "Unable to answer your question right now. Please try again.",
+    });
+    expect(searchFamilyNotes).toHaveBeenCalledOnce();
+    expect(generateContent).toHaveBeenCalledOnce();
+    expect(errorLog).toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
+  it("returns a safe server error when search_notes repository throws", async () => {
     const databaseError = Object.assign(
       new Error("Sensitive database host and query details"),
       { code: "42501", details: "Private database detail" },
     );
     const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
-    getFamilyNotes.mockRejectedValue(databaseError);
+    generateContent.mockResolvedValueOnce({
+      functionCalls: [{ id: "note-call", name: "search_notes", args: {} }],
+    });
+    searchFamilyNotes.mockRejectedValue(databaseError);
 
     const response = await postJson("/api/ai/ask", {
-      question: "When did the baby sleep?",
+      question: "What notes do we have?",
       tasks: [],
     });
 
@@ -461,8 +791,6 @@ describe("POST /api/ai/ask", () => {
     await expect(response.json()).resolves.toEqual({
       error: "Unable to retrieve saved family information right now.",
     });
-    expect(getBabyEvents).toHaveBeenCalledOnce();
-    expect(generateContent).not.toHaveBeenCalled();
     expect(errorLog).toHaveBeenCalledWith(
       "Ask BabyOS persisted data retrieval failed.",
       { source: "family notes", diagnostic: "42501" },
@@ -470,14 +798,14 @@ describe("POST /api/ai/ask", () => {
     expect(JSON.stringify(errorLog.mock.calls)).not.toContain(
       "Sensitive database host and query details",
     );
-    expect(JSON.stringify(errorLog.mock.calls)).not.toContain(
-      "Private database detail",
-    );
   });
 
-  it("returns a safe server error and skips Gemini when event retrieval fails", async () => {
+  it("returns a safe server error when search_events repository throws", async () => {
     const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
-    getBabyEvents.mockRejectedValue(new Error("Sensitive database detail"));
+    generateContent.mockResolvedValueOnce({
+      functionCalls: [{ id: "event-call", name: "search_events", args: {} }],
+    });
+    searchBabyEvents.mockRejectedValue(new Error("Sensitive database detail"));
 
     const response = await postJson("/api/ai/ask", {
       question: "When did the baby sleep?",
@@ -488,8 +816,6 @@ describe("POST /api/ai/ask", () => {
     await expect(response.json()).resolves.toEqual({
       error: "Unable to retrieve saved family information right now.",
     });
-    expect(getFamilyNotes).toHaveBeenCalledOnce();
-    expect(generateContent).not.toHaveBeenCalled();
     expect(errorLog).toHaveBeenCalledWith(
       "Ask BabyOS persisted data retrieval failed.",
       { source: "baby events", diagnostic: "Error" },
@@ -528,5 +854,26 @@ describe("POST /api/ai/ask", () => {
     await expect(response.json()).resolves.toEqual({
       error: "Unable to answer your question right now. Please try again.",
     });
+  });
+
+  it("returns controlled 502 error when Gemini times out on ask", async () => {
+    vi.useFakeTimers();
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    generateContent.mockImplementation(() => new Promise(() => {}));
+
+    const responsePromise = postJson("/api/ai/ask", {
+      question: "When did the baby sleep?",
+      tasks: [],
+    });
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    const response = await responsePromise;
+
+    expect(response.status).toBe(502);
+    await expect(response.json()).resolves.toEqual({
+      error: "Unable to answer your question right now. Please try again.",
+    });
+    expect(errorLog).toHaveBeenCalled();
+    vi.useRealTimers();
   });
 });

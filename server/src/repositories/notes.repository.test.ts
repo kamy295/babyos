@@ -5,6 +5,7 @@ import {
   createFamilyNote,
   deleteFamilyNote,
   getFamilyNotes,
+  searchFamilyNotes,
   updateFamilyNote,
 } from "./notes.repository";
 
@@ -23,7 +24,9 @@ function createMockSupabase() {
     update: vi.fn(),
     delete: vi.fn(),
     eq: vi.fn(),
+    ilike: vi.fn(),
     order: vi.fn(),
+    limit: vi.fn(),
     single: vi.fn(),
     maybeSingle: vi.fn(),
     then: (
@@ -38,7 +41,9 @@ function createMockSupabase() {
   queryBuilder.update.mockReturnValue(queryBuilder);
   queryBuilder.delete.mockReturnValue(queryBuilder);
   queryBuilder.eq.mockReturnValue(queryBuilder);
+  queryBuilder.ilike.mockReturnValue(queryBuilder);
   queryBuilder.order.mockReturnValue(queryBuilder);
+  queryBuilder.limit.mockReturnValue(queryBuilder);
   queryBuilder.single.mockImplementation(() => Promise.resolve(state.result));
   queryBuilder.maybeSingle.mockImplementation(() =>
     Promise.resolve(state.result),
@@ -416,5 +421,58 @@ describe("deleteFamilyNote", () => {
     await expect(
       deleteFamilyNote(makeContext(mock.supabase), NOTE_ID),
     ).rejects.toBe(error);
+  });
+});
+
+describe("searchFamilyNotes", () => {
+  it("scopes by family and baby, escapes LIKE wildcards, sorts created_at DESC, and omits internal IDs", async () => {
+    const mock = createMockSupabase();
+    mock.setResult({
+      data: [
+        {
+          content: "50% milk_feed",
+          created_at: "2026-11-23T10:00:00.000Z",
+          completed: false,
+          completed_at: null,
+        },
+      ],
+      error: null,
+    });
+
+    await expect(
+      searchFamilyNotes(makeContext(mock.supabase), {
+        query: "  50%_\\  ",
+        limit: 15,
+      }),
+    ).resolves.toEqual([
+      {
+        content: "50% milk_feed",
+        createdAt: "2026-11-23T10:00:00.000Z",
+        completed: false,
+        completedAt: null,
+      },
+    ]);
+
+    const selected = String(mock.queryBuilder.select.mock.calls[0]?.[0]);
+    expect(selected).not.toMatch(/\bid\b/);
+    expect(mock.queryBuilder.eq).toHaveBeenNthCalledWith(1, "family_id", "family-a");
+    expect(mock.queryBuilder.eq).toHaveBeenNthCalledWith(2, "baby_id", "baby-a1");
+    expect(mock.queryBuilder.ilike).toHaveBeenCalledWith("content", "%50\\%\\_\\\\%");
+    expect(mock.queryBuilder.order).toHaveBeenCalledWith("created_at", {
+      ascending: false,
+    });
+    expect(mock.queryBuilder.limit).toHaveBeenCalledWith(15);
+  });
+
+  it("defaults limit to 20 and clamps above 50", async () => {
+    const mock = createMockSupabase();
+    mock.setResult({ data: [], error: null });
+
+    await searchFamilyNotes(makeContext(mock.supabase));
+    expect(mock.queryBuilder.limit).toHaveBeenLastCalledWith(20);
+    expect(mock.queryBuilder.ilike).not.toHaveBeenCalled();
+
+    await searchFamilyNotes(makeContext(mock.supabase), { limit: 100 });
+    expect(mock.queryBuilder.limit).toHaveBeenLastCalledWith(50);
   });
 });

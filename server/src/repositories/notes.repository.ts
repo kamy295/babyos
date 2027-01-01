@@ -73,6 +73,66 @@ export async function getFamilyNotes(
   return data.map(mapFamilyNote);
 }
 
+export type SearchFamilyNotesInput = {
+  query?: string;
+  limit?: number;
+};
+
+export type FamilyNoteSearchRecord = {
+  content: string;
+  createdAt: string;
+  completed: boolean;
+  completedAt: string | null;
+};
+
+const SEARCH_NOTE_SELECT_COLUMNS =
+  "content, created_at, completed, completed_at";
+
+const DEFAULT_SEARCH_LIMIT = 20;
+const MAX_SEARCH_LIMIT = 50;
+
+function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, "\\$&");
+}
+
+export async function searchFamilyNotes(
+  context: AuthenticatedBabyContext,
+  input: SearchFamilyNotesInput = {},
+): Promise<FamilyNoteSearchRecord[]> {
+  assertAuthenticatedContext(context);
+
+  const limit = Math.min(
+    MAX_SEARCH_LIMIT,
+    Math.max(1, input.limit ?? DEFAULT_SEARCH_LIMIT),
+  );
+
+  let query = context.supabase
+    .from("family_notes")
+    .select(SEARCH_NOTE_SELECT_COLUMNS)
+    .eq("family_id", context.familyId)
+    .eq("baby_id", context.babyId);
+
+  const trimmedQuery = input.query?.trim();
+  if (trimmedQuery) {
+    query = query.ilike("content", `%${escapeLikePattern(trimmedQuery)}%`);
+  }
+
+  const { data, error } = await query
+    .order("created_at", { ascending: false })
+    .limit(limit);
+
+  if (error) {
+    throw error;
+  }
+
+  return data.map((note) => ({
+    content: note.content,
+    createdAt: note.created_at,
+    completed: note.completed,
+    completedAt: note.completed_at,
+  }));
+}
+
 export async function createFamilyNote(
   context: AuthenticatedBabyContext,
   input: CreateNoteInput,
