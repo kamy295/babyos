@@ -1,7 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { UserSupabaseClient } from "../lib/supabaseUser";
 import type { AuthenticatedBabyContext } from "../middleware/babyContext";
-import { createFamilyNote, getFamilyNotes } from "./notes.repository";
+import {
+  createFamilyNote,
+  deleteFamilyNote,
+  getFamilyNotes,
+  updateFamilyNote,
+} from "./notes.repository";
+
+const NOTE_ID = "11111111-1111-4111-8111-111111111111";
+const NOTE_COLUMNS =
+  "id, content, created_at, updated_at, completed, completed_at";
 
 function createMockSupabase() {
   const state = {
@@ -11,9 +20,12 @@ function createMockSupabase() {
   const queryBuilder = {
     select: vi.fn(),
     insert: vi.fn(),
+    update: vi.fn(),
+    delete: vi.fn(),
     eq: vi.fn(),
     order: vi.fn(),
     single: vi.fn(),
+    maybeSingle: vi.fn(),
     then: (
       resolve: (value: unknown) => unknown,
       reject: (reason: unknown) => unknown,
@@ -23,9 +35,14 @@ function createMockSupabase() {
   const from = vi.fn(() => queryBuilder);
   queryBuilder.select.mockReturnValue(queryBuilder);
   queryBuilder.insert.mockReturnValue(queryBuilder);
+  queryBuilder.update.mockReturnValue(queryBuilder);
+  queryBuilder.delete.mockReturnValue(queryBuilder);
   queryBuilder.eq.mockReturnValue(queryBuilder);
   queryBuilder.order.mockReturnValue(queryBuilder);
   queryBuilder.single.mockImplementation(() => Promise.resolve(state.result));
+  queryBuilder.maybeSingle.mockImplementation(() =>
+    Promise.resolve(state.result),
+  );
 
   return {
     supabase: { from } as unknown as UserSupabaseClient,
@@ -60,9 +77,12 @@ describe("getFamilyNotes", () => {
     mock.setResult({
       data: [
         {
-          id: "note-1",
+          id: NOTE_ID,
           content: "Baby slept well",
           created_at: "2026-11-23T10:00:00.000Z",
+          updated_at: "2026-11-23T10:00:00.000Z",
+          completed: false,
+          completed_at: null,
         },
       ],
       error: null,
@@ -70,16 +90,17 @@ describe("getFamilyNotes", () => {
 
     await expect(getFamilyNotes(makeContext(mock.supabase))).resolves.toEqual([
       {
-        id: "note-1",
+        id: NOTE_ID,
         content: "Baby slept well",
         createdAt: "2026-11-23T10:00:00.000Z",
+        updatedAt: "2026-11-23T10:00:00.000Z",
+        completed: false,
+        completedAt: null,
       },
     ]);
 
     expect(mock.from).toHaveBeenCalledWith("family_notes");
-    expect(mock.queryBuilder.select).toHaveBeenCalledWith(
-      "id, content, created_at",
-    );
+    expect(mock.queryBuilder.select).toHaveBeenCalledWith(NOTE_COLUMNS);
     expect(mock.queryBuilder.eq).toHaveBeenNthCalledWith(
       1,
       "family_id",
@@ -167,9 +188,12 @@ describe("createFamilyNote", () => {
     const mock = createMockSupabase();
     mock.setResult({
       data: {
-        id: "note-1",
+        id: NOTE_ID,
         content: "Baby slept well",
         created_at: "2026-11-23T10:00:00.000Z",
+        updated_at: "2026-11-23T10:00:00.000Z",
+        completed: false,
+        completed_at: null,
       },
       error: null,
     });
@@ -179,9 +203,12 @@ describe("createFamilyNote", () => {
         content: "Baby slept well",
       }),
     ).resolves.toEqual({
-      id: "note-1",
+      id: NOTE_ID,
       content: "Baby slept well",
       createdAt: "2026-11-23T10:00:00.000Z",
+      updatedAt: "2026-11-23T10:00:00.000Z",
+      completed: false,
+      completedAt: null,
     });
 
     expect(mock.from).toHaveBeenCalledWith("family_notes");
@@ -191,9 +218,7 @@ describe("createFamilyNote", () => {
       created_by: "user-1",
       content: "Baby slept well",
     });
-    expect(mock.queryBuilder.select).toHaveBeenCalledWith(
-      "id, content, created_at",
-    );
+    expect(mock.queryBuilder.select).toHaveBeenCalledWith(NOTE_COLUMNS);
     expect(mock.queryBuilder.single).toHaveBeenCalledOnce();
   });
 
@@ -220,6 +245,176 @@ describe("createFamilyNote", () => {
       createFamilyNote(makeContext(mock.supabase), {
         content: "Baby slept well",
       }),
+    ).rejects.toBe(error);
+  });
+});
+
+describe("updateFamilyNote", () => {
+  it("updates content only and scopes by family, baby, and note ID", async () => {
+    const mock = createMockSupabase();
+    mock.setResult({
+      data: {
+        id: NOTE_ID,
+        content: "Updated note",
+        created_at: "2026-11-23T10:00:00.000Z",
+        updated_at: "2026-11-23T11:00:00.000Z",
+        completed: false,
+        completed_at: null,
+      },
+      error: null,
+    });
+
+    await expect(
+      updateFamilyNote(makeContext(mock.supabase), NOTE_ID, {
+        content: "Updated note",
+      }),
+    ).resolves.toEqual({
+      id: NOTE_ID,
+      content: "Updated note",
+      createdAt: "2026-11-23T10:00:00.000Z",
+      updatedAt: "2026-11-23T11:00:00.000Z",
+      completed: false,
+      completedAt: null,
+    });
+
+    expect(mock.from).toHaveBeenCalledWith("family_notes");
+    expect(mock.queryBuilder.update).toHaveBeenCalledWith({
+      content: "Updated note",
+    });
+    expect(mock.queryBuilder.eq).toHaveBeenNthCalledWith(
+      1,
+      "family_id",
+      "family-a",
+    );
+    expect(mock.queryBuilder.eq).toHaveBeenNthCalledWith(
+      2,
+      "baby_id",
+      "baby-a1",
+    );
+    expect(mock.queryBuilder.eq).toHaveBeenNthCalledWith(3, "id", NOTE_ID);
+    expect(mock.queryBuilder.select).toHaveBeenCalledWith(NOTE_COLUMNS);
+    expect(mock.queryBuilder.maybeSingle).toHaveBeenCalledOnce();
+  });
+
+  it("updates completed status only without touching content", async () => {
+    const mock = createMockSupabase();
+    mock.setResult({
+      data: {
+        id: NOTE_ID,
+        content: "Buy diapers",
+        created_at: "2026-11-23T10:00:00.000Z",
+        updated_at: "2026-11-23T12:00:00.000Z",
+        completed: true,
+        completed_at: "2026-11-23T12:00:00.000Z",
+      },
+      error: null,
+    });
+
+    const result = await updateFamilyNote(makeContext(mock.supabase), NOTE_ID, {
+      completed: true,
+    });
+
+    expect(result).toEqual({
+      id: NOTE_ID,
+      content: "Buy diapers",
+      createdAt: "2026-11-23T10:00:00.000Z",
+      updatedAt: "2026-11-23T12:00:00.000Z",
+      completed: true,
+      completedAt: "2026-11-23T12:00:00.000Z",
+    });
+    expect(mock.queryBuilder.update).toHaveBeenCalledWith({ completed: true });
+  });
+
+  it("returns null when no row matches (missing or filtered out by RLS)", async () => {
+    const mock = createMockSupabase();
+    mock.setResult({ data: null, error: null });
+
+    await expect(
+      updateFamilyNote(makeContext(mock.supabase), NOTE_ID, {
+        completed: true,
+      }),
+    ).resolves.toBeNull();
+  });
+
+  it("throws when authenticated context is incomplete", async () => {
+    const mock = createMockSupabase();
+
+    await expect(
+      updateFamilyNote(makeContext(mock.supabase, { familyId: "" }), NOTE_ID, {
+        content: "Nope",
+      }),
+    ).rejects.toThrow(
+      "Authenticated family, baby, and user context is required.",
+    );
+    expect(mock.from).not.toHaveBeenCalled();
+  });
+
+  it("throws when Supabase returns an error", async () => {
+    const mock = createMockSupabase();
+    const error = new Error("Update failed");
+    mock.setResult({ data: null, error });
+
+    await expect(
+      updateFamilyNote(makeContext(mock.supabase), NOTE_ID, {
+        content: "Updated",
+      }),
+    ).rejects.toBe(error);
+  });
+});
+
+describe("deleteFamilyNote", () => {
+  it("deletes scoped by family, baby, and note ID and returns the deleted ID", async () => {
+    const mock = createMockSupabase();
+    mock.setResult({ data: { id: NOTE_ID }, error: null });
+
+    await expect(
+      deleteFamilyNote(makeContext(mock.supabase), NOTE_ID),
+    ).resolves.toBe(NOTE_ID);
+
+    expect(mock.from).toHaveBeenCalledWith("family_notes");
+    expect(mock.queryBuilder.delete).toHaveBeenCalledOnce();
+    expect(mock.queryBuilder.eq).toHaveBeenNthCalledWith(
+      1,
+      "family_id",
+      "family-a",
+    );
+    expect(mock.queryBuilder.eq).toHaveBeenNthCalledWith(
+      2,
+      "baby_id",
+      "baby-a1",
+    );
+    expect(mock.queryBuilder.eq).toHaveBeenNthCalledWith(3, "id", NOTE_ID);
+    expect(mock.queryBuilder.select).toHaveBeenCalledWith("id");
+    expect(mock.queryBuilder.maybeSingle).toHaveBeenCalledOnce();
+  });
+
+  it("returns null when no row matches (missing or filtered out by RLS)", async () => {
+    const mock = createMockSupabase();
+    mock.setResult({ data: null, error: null });
+
+    await expect(
+      deleteFamilyNote(makeContext(mock.supabase), NOTE_ID),
+    ).resolves.toBeNull();
+  });
+
+  it("throws when authenticated context is incomplete", async () => {
+    const mock = createMockSupabase();
+
+    await expect(
+      deleteFamilyNote(makeContext(mock.supabase, { babyId: "" }), NOTE_ID),
+    ).rejects.toThrow(
+      "Authenticated family, baby, and user context is required.",
+    );
+    expect(mock.from).not.toHaveBeenCalled();
+  });
+
+  it("throws when Supabase returns an error", async () => {
+    const mock = createMockSupabase();
+    const error = new Error("Delete failed");
+    mock.setResult({ data: null, error });
+
+    await expect(
+      deleteFamilyNote(makeContext(mock.supabase), NOTE_ID),
     ).rejects.toBe(error);
   });
 });

@@ -3,12 +3,26 @@ import type { AuthenticatedApiContext } from "../../lib/authenticatedApi";
 import type { FamilyNote } from "../../types/notes";
 import {
   createFamilyNote,
+  deleteFamilyNote,
   getFamilyNotes,
   getPendingLegacyNotes,
   LEGACY_NOTES_STORAGE_KEY,
   migrateLegacyNotesToBackend,
   readMigratedLegacyNoteIds,
+  updateFamilyNote,
+  type PersistedFamilyNote,
 } from "./notesApi";
+
+function makeNote(
+  overrides: Partial<PersistedFamilyNote> & Pick<PersistedFamilyNote, "id" | "content" | "createdAt">,
+): PersistedFamilyNote {
+  return {
+    updatedAt: overrides.createdAt,
+    completed: false,
+    completedAt: null,
+    ...overrides,
+  };
+}
 
 const auth: AuthenticatedApiContext = {
   getAccessToken: () => "jwt-token",
@@ -34,18 +48,18 @@ describe("notesApi", () => {
       .mockResolvedValueOnce(
         Response.json({
           notes: [
-            { id: "n1", content: "Slept calmly", createdAt: "2026-12-01T00:00:00.000Z" },
+            makeNote({ id: "n1", content: "Slept calmly", createdAt: "2026-12-01T00:00:00.000Z" }),
           ],
         }),
       )
       .mockResolvedValueOnce(
         Response.json(
           {
-            note: {
+            note: makeNote({
               id: "n2",
               content: "Drank milk",
               createdAt: "2026-12-01T01:00:00.000Z",
-            },
+            }),
           },
           { status: 201 },
         ),
@@ -90,6 +104,80 @@ describe("notesApi", () => {
       message: "You do not have access to the requested family.",
     });
   });
+
+  it("updates and deletes notes with authenticated PATCH and DELETE requests", async () => {
+    const noteId = "11111111-1111-4111-8111-111111111111";
+    const updatedNote = makeNote({
+      id: noteId,
+      content: "Edited note",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T02:00:00.000Z",
+      completed: true,
+      completedAt: "2026-12-01T02:00:00.000Z",
+    });
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ note: updatedNote }))
+      .mockResolvedValueOnce(Response.json({ deletedId: noteId }));
+
+    await expect(
+      updateFamilyNote(
+        auth,
+        noteId,
+        { content: "  Edited note  ", completed: true },
+        { fetcher },
+      ),
+    ).resolves.toEqual(updatedNote);
+
+    await expect(
+      deleteFamilyNote(auth, noteId, { fetcher }),
+    ).resolves.toBe(noteId);
+
+    expect(fetcher.mock.calls[0]?.[0]).toBe(`/api/notes/${noteId}`);
+    expect(fetcher.mock.calls[0]?.[1]?.method).toBe("PATCH");
+    expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({
+      content: "Edited note",
+      completed: true,
+    });
+    const patchHeaders = new Headers(fetcher.mock.calls[0]?.[1]?.headers);
+    expect(patchHeaders.get("Authorization")).toBe("Bearer jwt-token");
+    expect(patchHeaders.get("X-Family-Id")).toBe("fam-1");
+    expect(patchHeaders.get("X-Baby-Id")).toBe("baby-1");
+
+    expect(fetcher.mock.calls[1]?.[0]).toBe(`/api/notes/${noteId}`);
+    expect(fetcher.mock.calls[1]?.[1]?.method).toBe("DELETE");
+  });
+
+  it("throws normalized errors on failed PATCH and DELETE responses", async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json(
+          { error: "Note not found or you do not have permission to update it." },
+          { status: 404 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        Response.json(
+          { error: "Note not found or you do not have permission to delete it." },
+          { status: 404 },
+        ),
+      );
+
+    await expect(
+      updateFamilyNote(auth, "missing-id", { completed: true }, { fetcher }),
+    ).rejects.toMatchObject({
+      status: 404,
+      message: "Note not found or you do not have permission to update it.",
+    });
+
+    await expect(
+      deleteFamilyNote(auth, "missing-id", { fetcher }),
+    ).rejects.toMatchObject({
+      status: 404,
+      message: "Note not found or you do not have permission to delete it.",
+    });
+  });
 });
 
 describe("legacy notes migration safety", () => {
@@ -103,7 +191,7 @@ describe("legacy notes migration safety", () => {
   it("filters out blank, already-migrated, and duplicate-content legacy notes", () => {
     const pending = getPendingLegacyNotes(
       legacyNotes,
-      [{ id: "s1", content: "Existing server note", createdAt: "2026-11-01T00:00:00.000Z" }],
+      [makeNote({ id: "s1", content: "Existing server note", createdAt: "2026-11-01T00:00:00.000Z" })],
       [2],
     );
 
@@ -121,11 +209,11 @@ describe("legacy notes migration safety", () => {
       .mockResolvedValueOnce(
         Response.json(
           {
-            note: {
+            note: makeNote({
               id: "srv-2",
               content: "First local note",
               createdAt: "2026-12-01T02:00:00.000Z",
-            },
+            }),
           },
           { status: 201 },
         ),
@@ -139,11 +227,11 @@ describe("legacy notes migration safety", () => {
       .mockResolvedValueOnce(
         Response.json(
           {
-            note: {
+            note: makeNote({
               id: "srv-3",
               content: "Second local note",
               createdAt: "2026-12-01T03:00:00.000Z",
-            },
+            }),
           },
           { status: 201 },
         ),
@@ -152,7 +240,7 @@ describe("legacy notes migration safety", () => {
     const firstAttempt = await migrateLegacyNotesToBackend(
       auth,
       legacyNotes,
-      [{ id: "srv-1", content: "Existing server note", createdAt: "2026-11-01T00:00:00.000Z" }],
+      [makeNote({ id: "srv-1", content: "Existing server note", createdAt: "2026-11-01T00:00:00.000Z" })],
       storage,
       { fetcher },
     );
